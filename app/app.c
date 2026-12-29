@@ -113,8 +113,11 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         samples++;
         fx_delay_run(&dly, &l, &r);
         fx_reverb_run(&rev, &l, &r);
-        lr[2 * i] = clamp((l * (int32_t)master_q12) >> 12, -32768, 32767) * 256;
-        lr[2 * i + 1] = clamp((r * (int32_t)master_q12) >> 12, -32768, 32767) * 256;
+        l = (l * (int32_t)master_q12) >> 12;
+        r = (r * (int32_t)master_q12) >> 12;
+        if (rev.mix || dly.mix) { l = fx_soft(l); r = fx_soft(r); }    /* droog + galm: niet hard clippen */
+        lr[2 * i] = clamp(l, -32768, 32767) * 256;
+        lr[2 * i + 1] = clamp(r, -32768, 32767) * 256;
     }
 }
 
@@ -181,7 +184,7 @@ static void settings_load(void)
         set.bend_range = 2;
         set.porta_time = 30;
         set.dly = (fx_delay_par_t){0, 0, 35, 35, 30, 0};      /* mix 0: presets starten droog */
-        set.rev = (fx_reverb_par_t){0, 70, 40, 0};
+        set.rev = (fx_reverb_par_t){0, 70, 30, 0};
     }
     fx_dry();                   /* ook na een opgeslagen "aan": droog opstarten */
 }
