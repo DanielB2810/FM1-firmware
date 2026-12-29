@@ -20,7 +20,7 @@ jobs:
 
       - name: Download FM1 base
         run: |
-          git clone --recursive https://github.com/charlesvestal/fm1-base.git fm1-base
+          git clone --recursive https://github.com/tidelands/fm1-base.git fm1-base
           cp -r app fm1-base/czfm1
 
       - name: Setup Jieli toolchain
@@ -36,6 +36,6 @@ jobs:
       - name: Upload firmware
         uses: actions/upload-artifact@v4
         with:
-          name: FM1-firmware
+          name: CZ101-FM1-firmware
           path: fm1-base/czfm1/build/*.fwsc
           if-no-files-found: error
