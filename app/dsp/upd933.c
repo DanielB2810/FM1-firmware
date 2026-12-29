@@ -2,7 +2,7 @@
  * Geen float, geen 64-bit, geen heap, geen deling per samplep-> */
 #include "upd933.h"
 #include "cz_tables.h"
-#include <string.h>
+#include "cz_libc.h"
 
 /* floor(x * 1024 / d), voor x < 2 * d en 1 <= d <= 2048: exact, zonder deling */
 static inline uint32_t q1024(uint32_t x, uint32_t d)

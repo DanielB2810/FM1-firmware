@@ -1,6 +1,6 @@
 /* CZ-101 op de FM-1: audio-callback, MIDI, bediening en scherm.
  * De synth (audio-interrupt) is eigenaar van cz; de hoofdlus stuurt noten via een wachtrij. */
-#include <string.h>
+#include "dsp/cz_libc.h"
 #include "dsp/cz_synth.h"
 #include "dsp/cz_params.h"
 #include "dsp/fx_engine.h"

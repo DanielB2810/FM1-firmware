@@ -1,5 +1,5 @@
 #include "fx_engine.h"
-#include <string.h>
+#include "cz_libc.h"
 
 static inline int32_t sat16(int32_t x) { return x > 32767 ? 32767 : x < -32768 ? -32768 : x; }
 /* deling i.p.v. shift: rondt naar nul af, zodat staarten niet op een DC-waarde blijven hangen */

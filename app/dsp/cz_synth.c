@@ -1,5 +1,5 @@
 #include "cz_synth.h"
-#include <string.h>
+#include "cz_libc.h"
 
 enum { REG_DCA = 0x00, REG_DCO = 0x10, REG_DCW = 0x20, REG_PITCH = 0x60,
        REG_WAVE = 0x68, REG_PHASE = 0x98, REG_PM = 0xB8 };
