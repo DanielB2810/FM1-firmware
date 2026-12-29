@@ -55,130 +55,162 @@ void fx_delay_run(fx_delay_t *d, int32_t *l, int32_t *r)
     *r += (yr * d->mix) >> 8;
 }
 
-/* ---------------------------------------------------------------- ambient hall
- * pre-delay -> 4 allpass-diffusers -> netwerk van 8 lijnen (Hadamard) met per lijn high-cut en
- * low-cut, 4 lijnen traag gemoduleerd. Shimmer: octaaf hoger, terug de diffusers in. */
+/* ---------------------------------------------------------------- hall
+ * Figure-8-tank naar J. Dattorro, "Effect Design, Part 1" (JAES 1997), met eigen lengtes:
+ * pre-delay -> low-cut -> 4 diffusers -> twee helften die elkaar voeden. Elke helft:
+ * gemoduleerde allpass -> delay -> high-cut -> allpass -> delay. */
 void fx_reverb_init(fx_reverb_t *v, int16_t *mem)
 {
-    static const uint16_t AP[4] = {142, 107, 379, 277};
-    static const uint16_t T[8] = {1801, 2099, 2399, 2687, 3001, 3299, 3607, 3907};
+    static const uint16_t IN[4] = {347, 521, 787, 1063};
+    static const uint16_t T[2][4] = {{1327, 4637, 2663, 3943}, {1481, 4391, 2999, 3559}};
     int i;
     memset(v, 0, sizeof *v);
     memset(mem, 0, FX_REVERB_LEN * 2);
-    v->pre.buf = mem; v->pre.len = FX_PRE_LEN; mem += FX_PRE_LEN;
-    for (i = 0; i < 4; i++) { v->ap[i].buf = mem; v->ap[i].len = AP[i]; mem += AP[i]; }
-    for (i = 0; i < 8; i++) {
-        v->tank[i].buf = mem;
-        v->tank[i].len = T[i] + ((i & 1) ? 0u : FX_MOD_ROOM);
-        mem += v->tank[i].len;
+#define TAKE(line, n) do { (line).buf = mem; (line).len = (n); mem += (n); } while (0)
+    TAKE(v->pre, FX_PRE_LEN);
+    for (i = 0; i < 4; i++) TAKE(v->ap[i], IN[i]);
+    for (i = 0; i < 2; i++) {
+        TAKE(v->half[i].ap1, T[i][0] + FX_MOD_ROOM);
+        TAKE(v->half[i].d1, T[i][1]);
+        TAKE(v->half[i].ap2, T[i][2]);
+        TAKE(v->half[i].d2, T[i][3]);
     }
+#undef TAKE
     v->shim = mem;
-    for (i = 0; i < 4; i++) v->mod[i] = (uint32_t)i << 30;      /* kwart golf uit elkaar */
+    v->half[1].phase = 1u << 30;            /* kwart golf verschoven */
 }
 
 void fx_reverb_set(fx_reverb_t *v, const fx_reverb_par_t *p, int shimmer)
 {
-    int32_t g = 24576 + p->size * 74;          /* 0,75 .. 0,975 (Q15) */
     v->on = p->on;
-    v->fb = (g * 23170) >> 15;                 /* x 0,7071: Hadamard/2 * 0,7071 = orthogonaal */
-    v->damp = 27000 - p->damp * 220;           /* high-cut */
+    if (p->size <= 75) v->fb = 14746 + p->size * 154;       /* 0,45 .. 0,80 */
+    else {                                                  /* 75..100: lange ambient-staart */
+        static const uint16_t LONG[6] = {26296, 28400, 29700, 30550, 31100, 31500};   /* per 5 stappen */
+        const uint32_t x = p->size - 75u, i = x / 5u, f = x % 5u;
+        v->fb = i >= 5u ? LONG[5] : LONG[i] + (int32_t)(f * (LONG[i + 1] - LONG[i]) / 5u);
+    }
+    v->damp = 31000 - p->damp * 250;        /* high-cut */
     v->mix_to = p->on ? p->mix * 256 / 100 : 0;
-    v->shim_amt = p->on ? shimmer * 85 : 0;    /* hooguit 0,26 */
+    /* terugkoppeling van het octaaf; bij grote ruimtes minder, anders loopt de lus vol */
+    v->shim_amt = p->on ? shimmer * (230 - p->size) : 0;
+    /* boven size 75 is de tank veel langer: daar minder terugkoppelen, anders zingt hij eindeloos door */
+    v->shim_fb = p->size <= 75 ? v->shim_amt : v->shim_amt * (100 - (p->size - 75) * 2) / 100;
 }
 
-/* één-polige low-pass met toestand in Q8 (geen vastlopende resten) */
+/* een-polige low-pass met toestand in Q8 (geen vastlopende resten) */
 static inline int32_t lp8(int32_t *state, int32_t x, int32_t coef)
 {
     *state += ((((x * 256) - *state) >> 7) * coef) >> 8;
     return *state >> 8;
 }
 
-static inline int32_t line_step(fx_line_t *l, int32_t in)
+static inline void push(fx_line_t *l, int32_t in)
 {
-    const int32_t y = l->buf[l->pos];
     l->buf[l->pos] = (int16_t)sat16(in);
     if (++l->pos == l->len) l->pos = 0;
+}
+
+static inline int32_t ago(const fx_line_t *l, uint32_t k)     /* het sample van k stappen geleden */
+{
+    const uint32_t i = l->pos + l->len - k;
+    return l->buf[i >= l->len ? i - l->len : i];
+}
+
+/* allpass met coefficient g (Q15); d is de vertraagde waarde */
+static inline int32_t allpass(fx_line_t *l, int32_t x, int32_t d, int32_t g)
+{
+    const int32_t w = sat16(x + q15(d, g));
+    push(l, w);
+    return d - q15(w, g);
+}
+
+static inline int32_t biquad(fx_biquad_t *f, int32_t x, const int16_t *c)
+{
+    const int32_t acc = c[0] * x + c[1] * f->x1 + c[2] * f->x2 - c[3] * f->y1 - c[4] * f->y2 + f->err;
+    const int32_t y = sat16(acc >> 14);
+    f->err = acc & 16383;                   /* foutterugkoppeling: geen vastlopende resten */
+    f->x2 = f->x1; f->x1 = x;
+    f->y2 = f->y1; f->y1 = y;
     return y;
 }
 
 /* twee leeskoppen op dubbele snelheid, een halve ring uit elkaar; het venster is 0 op het
- * moment dat een kop verspringt en de twee vensters tellen samen altijd op tot 1. De koppen
- * staan steeds op hele samples, dus interpoleren is hier niet nodig. */
+ * moment dat een kop verspringt en de twee vensters tellen samen op tot 1. */
 static inline int32_t shimmer_step(fx_reverb_t *v, int32_t in)
 {
-    const uint32_t w = v->shim_w & (FX_SHIM_LEN - 1);
+    const uint32_t w = v->shim_w;
     int32_t out = 0;
     int k;
     v->shim[w] = (int16_t)sat16(in);
     for (k = 0; k < 2; k++) {
-        const uint32_t ph = (v->shim_w + (uint32_t)k * (FX_SHIM_LEN / 2)) & (FX_SHIM_LEN - 1);
-        const uint32_t delay = FX_SHIM_LEN - ph;                       /* 2048 .. 1 */
-        const uint32_t tri = delay < FX_SHIM_LEN / 2 ? delay : FX_SHIM_LEN - delay;    /* 0 .. 1024 */
-        const int32_t t = (int32_t)tri * 32;                           /* Q15 */
-        const int32_t sm = (((t * t) >> 15) * ((3 * 32768 - 2 * t) >> 2)) >> 13;       /* smoothstep */
-        out += (v->shim[(w - delay) & (FX_SHIM_LEN - 1)] * sm) >> 15;
+        uint32_t ph = w + (uint32_t)k * (FX_SHIM_LEN / 2), delay, tri, i;
+        int32_t t, sm;
+        if (ph >= FX_SHIM_LEN) ph -= FX_SHIM_LEN;
+        delay = FX_SHIM_LEN - ph;
+        tri = delay < FX_SHIM_LEN / 2 ? delay : FX_SHIM_LEN - delay;           /* 0 .. 1408 */
+        t = (int32_t)((tri * 23831u) >> 10);                                   /* Q15 */
+        sm = (((t * t) >> 15) * ((3 * 32768 - 2 * t) >> 2)) >> 13;             /* smoothstep */
+        i = w + FX_SHIM_LEN - delay;
+        if (i >= FX_SHIM_LEN) i -= FX_SHIM_LEN;
+        out += (v->shim[i] * sm) >> 15;
     }
-    v->shim_w++;
+    v->shim_w = w + 1 == FX_SHIM_LEN ? 0 : w + 1;
     return out;
 }
 
 void fx_reverb_run(fx_reverb_t *v, int32_t *l, int32_t *r)
 {
-    static const uint32_t RATE[4] = {30200, 45800, 59400, 71100};     /* 0,31 .. 0,73 Hz */
-    int32_t x[8], in, wl, wr;
-    int i, step;
+    static const int16_t IG[4] = {24576, 24576, 20480, 20480};          /* 0,75 0,75 0,625 0,625 */
+    static const uint32_t RATE[2] = {51600, 69200};                      /* 0,53 en 0,71 Hz */
+    static const int16_t AA[2][5] = {{1880, 3761, 1880, -11328, 2465}, {2503, 5007, 2503, -15080, 8709}};                    /* Butterworth 6,5 kHz, 4e orde */
+    fx_half_t *a = &v->half[0], *b = &v->half[1];
+    int32_t in, wl, wr, fed[2];
+    int i;
     ramp(&v->mix, v->mix_to);
 
-    in = line_step(&v->pre, v->on ? sat16((*l + *r) / 2) / 4 : 0);
-    in -= lp8(&v->in_hp, in, 700);                         /* low-cut ~150 Hz vóór de galm: niet modderig */
-    in += q15(v->shim_out, v->shim_amt);
-    for (i = 0; i < 4; i++) {                              /* diffusie */
-        fx_line_t *a = &v->ap[i];
-        const int32_t d = a->buf[a->pos];
-        const int32_t y = sat16(in + d * 5 / 8);
-        a->buf[a->pos] = (int16_t)y;
-        if (++a->pos == a->len) a->pos = 0;
-        in = d - y * 5 / 8;
-    }
+    in = ago(&v->pre, v->pre.len);
+    push(&v->pre, v->on ? sat16((*l + *r) / 2) / 2 : 0);
+    in -= lp8(&v->in_hp, in, 460);                                       /* low-cut ~100 Hz */
+    in += q15(v->shim_out, v->shim_fb);                                 /* octaaf voor de diffusers */
+    for (i = 0; i < 4; i++) in = allpass(&v->ap[i], in, ago(&v->ap[i], v->ap[i].len), IG[i]);
 
-    for (i = 0; i < 8; i++) {                              /* uitgangen van de tank */
-        fx_line_t *t = &v->tank[i];
-        int32_t y;
-        if (i & 1) y = t->buf[t->pos];
-        else {                                             /* gemoduleerde aftap, lineair geinterpoleerd */
-            const uint32_t m = v->mod[i >> 1] += RATE[i >> 1];
-            const uint32_t tri = (m >> 31) ? ~m << 1 : m << 1;
-            const uint32_t off = tri >> 20;                /* 0 .. 4095: Q8, 0..16 samples */
-            uint32_t a = t->pos + (off >> 8), b;
-            if (a >= t->len) a -= t->len;
-            b = a + 1 == t->len ? 0 : a + 1;
-            y = t->buf[a] + (((t->buf[b] - t->buf[a]) * (int32_t)(off & 255)) >> 8);
-        }
-        y = lp8(&v->lp[i], y, v->damp);                    /* high-cut */
-        x[i] = y - lp8(&v->hp[i], y, 180);                 /* lichte low-cut (~40 Hz) in de lus */
-    }
+    /* uitgangen: aftakkingen op verschillende plekken in beide helften */
+    wl = ago(&b->d1, 394) + ago(&b->d1, 4156) - ago(&b->ap2, 2835) + ago(&b->d2, 2958)
+       - ago(&a->d1, 2949) - ago(&a->ap2, 277) - ago(&a->d2, 1580);
+    wr = ago(&a->d1, 523) + ago(&a->d1, 4533) - ago(&a->ap2, 1820) + ago(&a->d2, 3700)
+       - ago(&b->d1, 3128) - ago(&b->ap2, 496) - ago(&b->d2, 179);
+    wl = wl * 3 / 4;                        /* nog niet begrenzen: dat gebeurt aan de uitgang */
+    wr = wr * 3 / 4;
 
-    wl = (x[0] - x[1] + x[2] - x[3] + x[4] - x[5] + x[6] - x[7]) / 2;
-    wr = (x[0] + x[1] - x[2] - x[3] + x[4] + x[5] - x[6] - x[7]) / 2;
+    fed[0] = q15(ago(&b->d2, b->d2.len), v->fb);                          /* kruiskoppeling */
+    fed[1] = q15(ago(&a->d2, a->d2.len), v->fb);
+    for (i = 0; i < 2; i++) {
+        fx_half_t *h = &v->half[i];
+        const uint32_t m = h->phase += RATE[i];
+        const uint32_t off = ((m >> 31) ? ~m << 1 : m << 1) >> 19;       /* Q8: 0..32 samples */
+        const uint32_t back = h->ap1.len - (off >> 8) - 1u;
+        int32_t d0 = ago(&h->ap1, back), x;
+        d0 += ((ago(&h->ap1, back - 1u) - d0) * (int32_t)(off & 255)) >> 8;
+        x = allpass(&h->ap1, in + fed[i], d0, -22938);                   /* -0,70 */
+        d0 = ago(&h->d1, h->d1.len);
+        push(&h->d1, x);
+        x = lp8(&h->lp, d0, v->damp);
+        x -= lp8(&h->hp, x, 140);                                        /* ~30 Hz: geen opbouw */
+        x = q15(x, v->fb);
+        x = allpass(&h->ap2, x, ago(&h->ap2, h->ap2.len), 16384);        /* 0,50 */
+        push(&h->d2, x);
+    }
 
     if (v->shim_amt) {
-        const int32_t s = lp8(&v->shim_in, (x[0] + x[2] + x[5] + x[7]) / 2, 18000);
+        int32_t s = biquad(&v->aa[0], sat16((wl + wr) / 2), AA[0]);
+        s = biquad(&v->aa[1], s, AA[1]);
+        s -= lp8(&v->shim_hp, s, 1400);                                  /* ~300 Hz: geen laag-opbouw */
         v->shim_out = shimmer_step(v, s);
+        wl += q15(v->shim_out, v->shim_amt) * 3 / 4;                  /* octaaf ook direct hoorbaar */
+        wr += q15(v->shim_out, v->shim_amt) * 3 / 4;
     } else v->shim_out = 0;
 
-    for (step = 1; step < 8; step <<= 1)                   /* snelle Hadamard: alleen optellen */
-        for (i = 0; i < 8; i++)
-            if (!(i & step)) {
-                const int32_t a = x[i], b = x[i + step];
-                x[i] = a + b;
-                x[i + step] = a - b;
-            }
-    for (i = 0; i < 8; i++) {
-        int32_t y = x[i] >> 1;
-        y = y > 65535 ? 65535 : y < -65535 ? -65535 : y;
-        line_step(&v->tank[i], q15(y, v->fb) + ((i & 2) ? -in : in));
-    }
-
-    *l += (sat16(wl) * v->mix) >> 8;                       /* droog blijft op 100 % */
-    *r += (sat16(wr) * v->mix) >> 8;
+    /* uitgang: 2x zo sterk (+6 dB) en verbreed (mid x 0,8, side x 1,2), zacht begrensd */
+    *l += (fx_soft((wl * 10 - wr * 2) / 5) * v->mix) >> 8;               /* droog blijft onaangetast */
+    *r += (fx_soft((wr * 10 - wl * 2) / 5) * v->mix) >> 8;
 }
