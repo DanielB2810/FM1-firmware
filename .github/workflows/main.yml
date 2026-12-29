@@ -28,12 +28,36 @@ jobs:
         run: |
           bash tools/setup_toolchain.sh
 
+      - name: Diagnose C headers
+        working-directory: fm1-base
+        run: |
+          echo "=== Toolchain directories ==="
+          ls -la .toolchain || true
+
+          echo "=== Locate string.h ==="
+          find .toolchain /usr/include \
+            -name string.h -type f -print 2>/dev/null || true
+
+          echo "=== Locate Jieli clang ==="
+          find .toolchain \
+            -type f -name clang -print 2>/dev/null || true
+
+          echo "=== Compiler include paths ==="
+          CLANG=$(find .toolchain -type f -name clang -print -quit)
+
+          if [ -n "$CLANG" ]; then
+            echo | "$CLANG" -E -x c -v - 2>&1 || true
+          else
+            echo "Jieli clang not found"
+          fi
+
       - name: Build firmware
         working-directory: fm1-base
         run: |
           python3 tools/build.py czfm1
 
       - name: Upload firmware
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: CZ101-FM1-firmware
