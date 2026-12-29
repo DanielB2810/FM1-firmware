@@ -1,0 +1,43 @@
+wait 2600
+expect dlymix 0
+expect revon 0
+expect shimmer 0
+# vibrato vanaf een preset zonder vibrato (A-1: rate 0, depth 0)
+midi B0 01 00
+tap LFO
+turn K4 40
+wait 100
+midi 90 45 40
+wait 700
+expect lfo >0
+shot lfo.png
+midi 80 45 00
+wait 4000
+tap SEL
+tap SEL
+turn K2 3
+turn K4 3
+wait 100
+shot keyf.png
+tap FX
+tap FX
+turn K3 40
+turn K4 50
+wait 100
+expect revon 1
+expect shimmer 50
+shot reverb.png
+# nieuwe preset start weer droog
+turn PRESET 1
+wait 100
+expect revon 0
+expect shimmer 0
+tap HOME
+wait 100
+shot home.png
+tap EDIT
+turn K1 1
+turn K2 7
+turn K3 8
+wait 200
+shot waves.png

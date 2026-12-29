@@ -78,6 +78,8 @@ static uint32_t exp_word(uint32_t x)                    /* ROM $2CED */
 static void put(uint8_t *f, int raw, uint32_t w) { f[0] = (uint8_t)raw; f[1] = (uint8_t)w; f[2] = (uint8_t)(w >> 8); }
 void cz_vib_set(cz_patch_t *p, int delay, int rate, int depth)
 {
+    /* een diepte zonder golfvorm bestaat niet op de CZ-101: dan triangle */
+    if (depth > 0 && !(p->vib_wave & 0x2E)) p->vib_wave |= 0x08;
     put(p->vib_delay, delay, exp_word((uint32_t)delay));
     put(p->vib_rate, rate, exp_word((uint32_t)rate + 1) << 5);
     put(p->vib_depth, depth, depth >= 99 ? 0x300 : exp_word((uint32_t)depth + 1));

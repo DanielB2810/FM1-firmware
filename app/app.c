@@ -19,7 +19,9 @@ typedef struct {
     fx_delay_par_t dly;
     fx_reverb_par_t rev;
     uint8_t user[NUSER][128];
+    uint8_t shimmer;                /* achteraan: oude opgeslagen slots blijven op hun plek */
 } settings_t;
+_Static_assert(__builtin_offsetof(settings_t, user) == 22, "indeling van opgeslagen slots");
 _Static_assert(sizeof(settings_t) <= PLAT_STORE_MAX, "instellingen passen in een object");
 
 static settings_t set;
@@ -104,17 +106,15 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     if (fx_dirty) {
         fx_dirty = 0;
         fx_delay_set(&dly, &set.dly, RATE, beat);
-        fx_reverb_set(&rev, &set.rev);
+        fx_reverb_set(&rev, &set.rev, set.shimmer);
     }
     for (i = 0; i < n; i++) {
         int32_t l = cz_resamp_next(&rs, pull, &cz), r = l;
         samples++;
         fx_delay_run(&dly, &l, &r);
         fx_reverb_run(&rev, &l, &r);
-        l = clamp(l, -32768, 32767);
-        r = clamp(r, -32768, 32767);
-        lr[2 * i] = ((l * (int32_t)master_q12) >> 12) * 256;
-        lr[2 * i + 1] = ((r * (int32_t)master_q12) >> 12) * 256;
+        lr[2 * i] = clamp((l * (int32_t)master_q12) >> 12, -32768, 32767) * 256;
+        lr[2 * i + 1] = clamp((r * (int32_t)master_q12) >> 12, -32768, 32767) * 256;
     }
 }
 
@@ -135,9 +135,19 @@ static struct {
     uint8_t note[NKEYS], page, line, env, step, slot, edited, redraw;
 } ui;
 
+/* elke preset start droog: delay, reverb en shimmer zet je zelf aan */
+static void fx_dry(void)
+{
+    set.dly.on = set.dly.mix = 0;
+    set.rev.on = set.rev.mix = 0;
+    set.shimmer = 0;
+    fx_dirty = 1;
+}
+
 static void send_patch(const uint8_t *p)
 {
     memcpy(staged, p, 128);
+    fx_dry();
     post(EV_PATCH, 0);
 }
 
@@ -171,8 +181,9 @@ static void settings_load(void)
         set.bend_range = 2;
         set.porta_time = 30;
         set.dly = (fx_delay_par_t){0, 0, 35, 35, 30, 0};      /* mix 0: presets starten droog */
-        set.rev = (fx_reverb_par_t){0, 60, 40, 0};
+        set.rev = (fx_reverb_par_t){0, 70, 40, 0};
     }
+    fx_dry();                   /* ook na een opgeslagen "aan": droog opstarten */
 }
 
 void app_init(void)
@@ -224,13 +235,23 @@ void app_say(const char *a, const char *b)
     ui.redraw = 1;
 }
 
+/* ------------------------------------------------------------ vibrato */
+#define VIB_DEFAULT_RATE 55     /* gebruikelijke waarde in de fabriekspresets */
+static void vib_edit(int delay, int rate, int depth)
+{
+    /* rate 0 duurt 17 s per golf: onhoorbaar. Alleen invullen op het moment dat diepte wordt aangezet. */
+    if (depth > 0 && !cz.patch.vib_depth[0] && !rate) rate = VIB_DEFAULT_RATE;
+    cz_vib_set(&cz.patch, delay, rate, depth);
+    cz.vib_on = 1;              /* een modwheel op 0 (CC1) mag de knoppen niet blokkeren */
+}
+
 /* ------------------------------------------------------------ pagina's: vier parameters elk */
-enum { P_PLAY, P_EDIT, P_TUNE, P_ENV, P_LFO, P_DELAY, P_REVERB, P_GLOBAL, P_SAVE, NPAGE };
-static const char *const PAGE[NPAGE] = {"PLAY", "LINE/WAVE", "DETUNE", "ENVELOPE", "VIBRATO",
+enum { P_PLAY, P_EDIT, P_TUNE, P_KEYF, P_ENV, P_LFO, P_DELAY, P_REVERB, P_GLOBAL, P_SAVE, NPAGE };
+static const char *const PAGE[NPAGE] = {"PLAY", "LINE/WAVE", "DETUNE", "KEY FOLLOW", "ENVELOPE", "VIBRATO",
                                         "STEREO DELAY", "STEREO REVERB", "GLOBAL", "SAVE"};
 typedef struct { const char *name; int value, lo, hi; const char *text; } param_t;
 static const char *const LINES[4] = {"1", "2", "1+1'", "1+2'"};
-static const char *const WAVES[9] = {"-", "SAW", "SQUARE", "PULSE", "DBL SINE", "SAW-PLS", "RESO I", "RESO II", "RESO III"};
+static const char *const WAVES[9] = {"-", "1:SAW", "2:SQUARE", "3:PULSE", "4:DBL SINE", "5:SAW-PLS", "6:RESO I", "7:RESO II", "8:RESO III"};
 static const char *const MODS[3] = {"OFF", "RING", "NOISE"};
 static const char *const LFOW[4] = {"TRI", "SAW UP", "SAW DN", "SQUARE"};
 static const uint8_t LFOB[4] = {0x08, 0x04, 0x20, 0x02};
@@ -275,6 +296,12 @@ static param_t param(int k)
         else if (k == 2) p = (param_t){"DETUNE FINE", pt->detune_fine >> 2, 0, 63, 0};
         else p = (param_t){"DCW KEYFOLL.", l->dcw_kf.value, 0, 9, 0};
         break;
+    case P_KEYF: {
+        static const char *const N[4] = {"L1 DCW KF", "L1 DCA KF", "L2 DCW KF", "L2 DCA KF"};
+        const cz_line_t *kl = &pt->line[k >> 1];
+        p = (param_t){N[k], (k & 1) ? kl->dca_kf.value : kl->dcw_kf.value, 0, 9, 0};
+        break;
+    }
     case P_ENV: {
         const cz_step_t *s = &e->step[ui.step];
         if (k == 0) p = (param_t){"RATE", cz_rate_value(ui.env, s->rate), 0, 99, 0};
@@ -305,7 +332,7 @@ static param_t param(int k)
         if (k == 0) p = (param_t){"SIZE", set.rev.size, 0, 100, 0};
         else if (k == 1) p = (param_t){"DAMPING", set.rev.damp, 0, 100, 0};
         else if (k == 2) p = (param_t){"MIX", set.rev.mix, 0, 100, 0};
-        else p = (param_t){"ENABLE", set.rev.on, 0, 1, ONOFF[set.rev.on]};
+        else p = (param_t){"SHIMMER", set.shimmer, 0, 100, 0};
         break;
     case P_GLOBAL:
         if (k == 0) p = (param_t){"BEND RANGE", set.bend_range, 0, 12, 0};
@@ -332,7 +359,7 @@ static void change(int k, int delta)
     switch (ui.page) {
     case P_PLAY:
         if (k == 0) set.timbre = (int8_t)v;
-        else if (k == 1) { cz_vib_set(pt, pt->vib_delay[0], pt->vib_rate[0], v); patch_edit = 1; }
+        else if (k == 1) { vib_edit(pt->vib_delay[0], pt->vib_rate[0], v); patch_edit = 1; }
         else if (k == 2) { set.dly.mix = (uint8_t)v; set.dly.on = v != 0; }
         else { set.rev.mix = (uint8_t)v; set.rev.on = v != 0; }
         break;
@@ -355,6 +382,10 @@ static void change(int k, int delta)
         else if (k == 2) pt->detune_fine = (uint8_t)(v << 2);
         else cz_kf_set(&l->dcw_kf, CZ_DCW, v);
         break;
+    case P_KEYF:                                        /* werkt vanaf de volgende noot */
+        patch_edit = 1;
+        cz_kf_set((k & 1) ? &pt->line[k >> 1].dca_kf : &pt->line[k >> 1].dcw_kf, (k & 1) ? CZ_DCA : CZ_DCW, v);
+        break;
     case P_ENV: {
         cz_step_t *s = &e->step[ui.step];
         patch_edit = 1;
@@ -367,8 +398,8 @@ static void change(int k, int delta)
     }
     case P_LFO:
         patch_edit = 1;
-        if (k == 0) pt->vib_wave = LFOB[v];
-        else cz_vib_set(pt, k == 1 ? v : pt->vib_delay[0], k == 2 ? v : pt->vib_rate[0], k == 3 ? v : pt->vib_depth[0]);
+        if (k == 0) { pt->vib_wave = LFOB[v]; cz.vib_on = 1; }
+        else vib_edit(k == 1 ? v : pt->vib_delay[0], k == 2 ? v : pt->vib_rate[0], k == 3 ? v : pt->vib_depth[0]);
         break;
     case P_DELAY:
         if (k == 0) { if (set.dly.sync) set.dly.sync = (uint8_t)v; else set.dly.time10 = (uint8_t)v; }
@@ -380,7 +411,7 @@ static void change(int k, int delta)
         if (k == 0) set.rev.size = (uint8_t)v;
         else if (k == 1) set.rev.damp = (uint8_t)v;
         else if (k == 2) { set.rev.mix = (uint8_t)v; set.rev.on = v != 0; }
-        else set.rev.on = (uint8_t)v;
+        else set.shimmer = (uint8_t)v;
         break;
     case P_GLOBAL:
         if (k == 0) set.bend_range = (uint8_t)v;
@@ -411,7 +442,7 @@ static void button(int b)
     switch (b) {
     case B_HOME: ui.page = P_PLAY; break;
     case B_EDIT: ui.page = P_EDIT; break;
-    case B_SEL: ui.page = P_TUNE; break;
+    case B_SEL: ui.page = ui.page == P_TUNE ? P_KEYF : P_TUNE; break;
     case B_ENV: ui.page = P_ENV; break;
     case B_LFO: ui.page = P_LFO; break;
     case B_FX: ui.page = ui.page == P_DELAY ? P_REVERB : P_DELAY; break;
@@ -501,7 +532,7 @@ static void draw(void)
         const int w1 = cz_wave_get(&pt->line[i], 0), w2 = cz_wave_get(&pt->line[i], 1);
         t[0] = 0; cat(t, i ? "L2 " : "L1 "); cat(t, WAVES[w1]);
         if (w2) { cat(t, " + "); cat(t, WAVES[w2]); }
-        cv_text(90, 26 + i * 16, &FONT_XS, t, LCD_INK);
+        cv_text(80, 26 + i * 16, &FONT_XS, t, LCD_INK);
     }
     if (ui.msg_until > plat_ms()) {
         cv_rect(0, 0, 240, 22, LCD_INK);
@@ -519,7 +550,7 @@ static void draw(void)
         const int w = 4 + (99 - rate) * 24 / 99, nx = x + w, ny = 86 - lv * 68 / 99;
         cv_line(x, y, nx, ny, C_HI);
         cv_rect(nx - 1, ny - 1, 3, 3, i == ui.step && ui.page == P_ENV ? C_WHITE : C_HI);
-        if (e->step[i].level & 0x80) cv_text(nx - 3, ny - 16, &FONT_XS, "S", C_WHITE);
+        if (e->step[i].level & 0x80) cv_text(nx - 3, ny < 36 ? ny + 3 : ny - 16, &FONT_XS, "S", C_WHITE);   /* niet over de titel */
         x = nx; y = ny;
     }
     cv_blit(0, 64);
@@ -528,6 +559,7 @@ static void draw(void)
     cv_rect(0, 0, 240, 1, C_LINE);
     cv_text(6, 4, &FONT_XS, PAGE[ui.page], C_WHITE);
     if (ui.page == P_DELAY) cv_text(150, 4, &FONT_XS, set.dly.on ? "ON  SEQ=SYNC" : "OFF SEQ=SYNC", C_GRAY);
+    if (ui.page == P_REVERB) cv_text(150, 4, &FONT_XS, set.rev.on ? "ON  PLAY=OFF" : "OFF PLAY=ON", C_GRAY);
     if (ui.page == P_SAVE) cv_text(150, 4, &FONT_XS, "SAVE = OK", C_GRAY);
     for (i = 0; i < 4; i++) {
         const param_t p = param(i);
@@ -599,6 +631,9 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "voices")) { for (i = 0; i < 8; i++) n += cz.voice[i].active; *got = n; }
     else if (!strcmp(what, "bend")) *got = cz.bend;
     else if (!strcmp(what, "dlymix")) *got = set.dly.mix;
+    else if (!strcmp(what, "revon")) *got = set.rev.on;
+    else if (!strcmp(what, "shimmer")) *got = set.shimmer;
+    else if (!strcmp(what, "lfo")) *got = cz.lfo_out;
     else return 0;
     return 1;
 }

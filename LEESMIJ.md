@@ -27,15 +27,19 @@ SELECT: pagina bladeren (op ENVELOPE: stap). ALGO: line 1/2 (op ENVELOPE: DCA/DC
 | HOME | Play | timbre | vibrato-diepte | delay-mix | reverb-mix |
 | EDIT | Line/wave | line select | wave A | wave B | ring/noise |
 | SEL | Detune | octaaf | halve tonen | fine | DCW key follow |
+| SEL nogmaals | Key follow | L1 DCW | L1 DCA | L2 DCW | L2 DCA |
 | ENV | Envelope | rate | level | sustain | end |
 | LFO | Vibrato | vorm | delay | rate | depth |
 | FX | Delay | tijd of verdeling | feedback | damping | mix |
-| FX nogmaals | Reverb | size | damping | mix | aan/uit |
+| FX nogmaals | Reverb (hall) | size | damping | mix | shimmer |
 | GLO | Global | bend range | porta-tijd | portamento | solo |
 | SAVE | Opslaan | slot | | | |
 
 Op de effectpagina's: PLAY = effect aan/uit, SEQ (delay) = vrij / 1/4 / 1/8. / 1/8 / 1/16 op MIDI-clock.
 SAVE opent de slotkeuze, nogmaals SAVE schrijft patch en instellingen.
+
+Delay, reverb en shimmer staan uit bij het opstarten en na elke presetwissel. Het droge signaal blijft altijd op 100 %.
+Key follow werkt vanaf de volgende noot. Zet je vibrato-diepte aan terwijl rate 0 is, dan wordt rate 55.
 
 ## MIDI
 
@@ -54,6 +58,7 @@ die sommige librarians verwachten is er niet.
 ## Tests
 
     gcc -std=c11 -O1 -fsanitize=address,undefined test/engine_test.c app/dsp/{upd933,cz_synth,cz_params,fx_engine}.c -lm -o engine && ./engine
+    gcc -std=c11 -O2 test/fx_test.c app/dsp/fx_engine.c -lm -o fx && ./fx
     python3 test/make_ref.py upd933.cpp test/ref.h
     gcc -std=c99 -O2 -c app/dsp/upd933.c -o upd933.o
     g++ -std=c++20 -O2 test/compare.cpp upd933.o -o compare && ./compare
