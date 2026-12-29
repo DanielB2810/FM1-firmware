@@ -1,0 +1,15 @@
+# CZ-101 voor de M-VAVE FM-1 (fm1-base: tools/build.py)
+name = "CZFM1"
+id_prefix = "FM-1_73"
+usb_manufacturer = "DIY"
+usb_product = "CZ-101 FM-1"
+o2 = ["dsp/upd933.c", "dsp/cz_synth.c", "dsp/fx_engine.c", "dsp/cz_params.c"]
+ble = true
+ble_stack = "own"              # Bluetooth MIDI zonder JieLi-bibliotheken
+words = "words.tsv"
+licence = "MPL-2.0"
+tagline = "Casio CZ-101 phase distortion"
+repo = "https://github.com/tidelands/fm1-base"
+author = "privé"
+description = "CZ-101 synthesizer with stereo delay and reverb."
+tags = ["synth"]

@@ -1,0 +1,75 @@
+wait 600
+shot boot.png
+wav play.wav
+key 7 down
+key 11 down
+wait 700
+expect voices 4
+shot play.png
+midi E0 7F 7F
+wait 60
+expect bend >400
+midi E0 00 40
+wait 60
+expect bend 0
+key 7 up
+key 11 up
+wait 6000
+expect voices 0
+wavstop
+turn PRESET 4
+wait 80
+expect preset 4
+turn K3 40
+wait 80
+expect dlymix >20
+tap FX
+wait 80
+shot delay.png
+turn K1 5
+tap FX
+wait 80
+turn K3 30
+wait 80
+shot reverb.png
+midi C0 17 00
+wait 100
+expect preset 23
+midi 90 3C 40
+wait 500
+midi 80 3C 00
+wait 9000
+tap ENV
+turn K1 -3
+turn SELECT 1
+wait 80
+shot env.png
+tap EDIT
+turn K1 1
+turn K2 2
+wait 100
+shot edit.png
+tap LFO
+turn K4 30
+tap GLO
+turn K3 1
+turn K4 1
+midi 90 30 40
+wait 200
+midi 90 48 40
+wait 300
+midi 80 30 00
+midi 80 48 00
+wait 5000
+expect voices 0
+sysex F0 44 00 00 70 20 60 02 00 00 00 00 00 00 00 08 00 01 02 03 02 00 00 07 03 00 06 0C 00 07 01 08 01 00 00 0A 02 00 02 00 00 00 00 07 00 0E 06 02 00 07 07 0F 07 09 09 00 08 09 0C 00 00 0C 03 00 00 0C 03 00 00 0C 03 00 00 0C 03 00 00 0C 03 00 00 03 00 0C 07 0F 07 0B 0B 05 06 04 0C 0E 0D 06 0C 00 00 04 04 00 00 04 04 00 00 04 04 00 00 04 04 00 00 00 00 00 08 00 00 00 04 00 00 00 04 00 00 00 04 00 00 00 04 00 00 00 04 00 00 00 04 00 00 00 04 00 00 0A 02 00 00 00 00 00 00 07 00 0E 06 02 00 07 07 0F 07 09 09 00 08 09 0C 00 00 0C 03 00 00 0C 03 00 00 0C 03 00 00 0C 03 00 00 0C 03 00 00 03 00 0C 07 0F 07 0B 0B 05 06 04 0C 0E 0D 06 0C 00 00 04 04 00 00 04 04 00 00 04 04 00 00 04 04 00 00 00 00 00 08 00 00 00 04 00 00 00 04 00 00 00 04 00 00 00 04 00 00 00 04 00 00 00 04 00 00 00 04 00 00 F7
+wait 100
+midi 90 3C 40
+wait 100
+midi 80 3C 00
+wait 6000
+tap SAVE
+tap SAVE
+wait 100
+expect preset 32
+shot save.png
