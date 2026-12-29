@@ -1,0 +1,39 @@
+name: Build FM1 Firmware
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout firmware
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git python3 python3-pil
+
+      - name: Download FM1 base
+        run: |
+          git clone --recursive https://github.com/charlesvestal/fm1-base.git fm1-base
+          cp -r app fm1-base/czfm1
+
+      - name: Setup Jieli toolchain
+        working-directory: fm1-base
+        run: |
+          bash tools/setup_toolchain.sh
+
+      - name: Build firmware
+        working-directory: fm1-base
+        run: |
+          python3 tools/build.py czfm1
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: FM1-firmware
+          path: fm1-base/czfm1/build/*.fwsc
+          if-no-files-found: error
