@@ -6,8 +6,10 @@
 #define APP_BLOCK 256u
 #define APP_BLE_AT_BOOT 1
 #define APP_SYSEX
+#define APP_SPLASH                        /* eigen opstartscherm (app.c app_splash) */
 enum { OBJ_SETTINGS, OBJ_PANEL, OBJ_BLE, OBJ_NOBJ };
 #define APP_STORE_MAP {0xFC000u, 0xDC000u, 0xDE000u}
+void app_splash(void);
 void app_init(void);
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12);
 void app_panic(void);

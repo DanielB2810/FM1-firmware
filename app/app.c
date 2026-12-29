@@ -539,8 +539,34 @@ static void draw(void)
     cv_blit(0, 158);
 }
 
+#define SPLASH_MS 2000u
+static uint32_t splash_t0;
+static uint8_t splash_on, splash_seen;
+
+static void splash_line(int y, const felucca_font_t *f, const char *s, uint16_t c)
+{
+    cv_text((240 - text_w(f, s)) / 2, y, f, s, c);
+}
+
+void app_splash(void)
+{
+    lcd_fill(0, 0, 240, 240, LCD_BG);
+    cv_begin(240, 120, LCD_BG);
+    splash_line(4, &FONT_L, "CZ-101", LCD_INK);
+    splash_line(40, &FONT_XS, "PHASE DISTORTION SYNTHESIZER", LCD_INK);
+    cv_rect(60, 66, 120, 1, LCD_INK);
+    splash_line(82, &FONT_B, "By DanielB", LCD_INK);
+    cv_blit(0, 60);
+}
+
 void app_ui_init(void)
 {
+    if (!splash_seen) {                     /* alleen bij het opstarten */
+        splash_seen = splash_on = 1;
+        splash_t0 = plat_ms();
+        app_splash();
+        return;
+    }
     lcd_fill(0, 0, 240, 240, C_BLACK);
     ui.redraw = 1;
 }
@@ -548,6 +574,11 @@ void app_ui_init(void)
 void app_frame(void)
 {
     input();
+    if (splash_on) {
+        if (plat_ms() - splash_t0 < SPLASH_MS) return;
+        splash_on = 0;
+        app_ui_init();
+    }
     if (midi_program >= 0) {                            /* Program Change 1..40 */
         if (midi_program < NPRESET) load_preset(midi_program);
         midi_program = -1;
