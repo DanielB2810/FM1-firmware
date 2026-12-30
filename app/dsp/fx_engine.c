@@ -86,11 +86,11 @@ void fx_reverb_set(fx_reverb_t *v, const fx_reverb_par_t *p, int shimmer)
     v->mix_to = p->on ? p->mix * 256 / 100 : 0;
     v->shim_amt = p->on ? shimmer * (230 - p->size) : 0;
     v->shim_fb = p->size <= 75 ? v->shim_amt : v->shim_amt * (100 - (p->size - 75) * 2) / 100;
-    /* Alleen de shimmer-feedback iets langer laten doorzingen.
+    /* Alleen de shimmer-feedback langer laten doorzingen.
      * De gewone hall-feedback (v->fb) blijft volledig ongewijzigd. */
     if (v->shim_fb > 0) {
-        int32_t longer = v->shim_fb + v->shim_fb / 4;
-        v->shim_fb = longer > 26000 ? 26000 : longer;
+        int32_t longer = v->shim_fb + v->shim_fb * 7 / 10;
+        v->shim_fb = longer > 30000 ? 30000 : longer;
     }
 }
 
