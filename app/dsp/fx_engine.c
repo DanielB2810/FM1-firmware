@@ -217,35 +217,18 @@ void fx_reverb_run(fx_reverb_t *v, int32_t *l, int32_t *r)
             int32_t raw_r;
             int32_t raw_l = shimmer_step(v, s, &raw_r);
             /* Zelfde warme klank voor beide kanalen; alleen tijdsdecorrelatie. */
-            int32_t warm_l = lp8(&v->shim_warm, raw_l, 25000);
-            int32_t warm_r = lp8(&v->shim_warm_r, raw_r, 25000);
+            int32_t warm_l = lp8(&v->shim_warm, raw_l, 31000);
+            int32_t warm_r = lp8(&v->shim_warm_r, raw_r, 31000);
             int32_t wide_l = shimmer_diffuse(v->shim_diff_l,
                                 &v->shim_diff_pos_l, 149u, warm_l);
             int32_t wide_r = shimmer_diffuse(v->shim_diff_r,
                                 &v->shim_diff_pos_r, 211u, warm_r);
             /* De bestaande shimmerregelaar schaalt uitsluitend het niveau.
              * De pitch, stereodiffusie en filtering blijven altijd gelijk. */
-            /* Tweede, kortere shimmer-only diffusielaag: meer lucht en
-             * minder vaste correlatie zonder de hall-tank aan te passen. */
-            int32_t air_l = shimmer_diffuse(v->shim_air_l,
-                                &v->shim_air_pos_l, 83u, wide_l);
-            int32_t air_r = shimmer_diffuse(v->shim_air_r,
-                                &v->shim_air_pos_r, 127u, wide_r);
-            /* Een klein aandeel van de eerste laag houdt de shimmer levendig.
-             * Geen nieuwe toonhoogte of aparte shimmerstand. */
-            int32_t stereo_l = (air_l * 3 + wide_l) / 4;
-            int32_t stereo_r = (air_r * 3 + wide_r) / 4;
-            v->shim_out = sat16((stereo_l + stereo_r) / 2);
-            v->shim_out_r = stereo_r;
-            /* Meer aanwezigheid boven 70, maar continu en begrensd.
-             * De pitch en het stereo-karakter blijven onafhankelijk van de knop. */
-            int32_t amount = v->shim_amt;
-            if (amount > 0) {
-                int32_t boosted = amount + amount / 5;
-                amount = boosted > 30000 ? 30000 : boosted;
-            }
-            wl += q15(stereo_l, amount) * 3 / 4;
-            wr += q15(stereo_r, amount) * 3 / 4;
+            v->shim_out = sat16((wide_l + wide_r) / 2);
+            v->shim_out_r = wide_r;
+            wl += q15(wide_l, v->shim_amt) * 5 / 4;
+            wr += q15(wide_r, v->shim_amt) * 5 / 4;
         }
     } else {
         v->shim_out = 0;
