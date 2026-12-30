@@ -1,4 +1,6 @@
-/* Stereo delay en reverb, fixed-point, zonder heap. De app levert de buffers (op de FM-1: PLAT_POOL). */
+/* Reverbbuffers bevatten gecompandeerde waarden (teken, 4 bit exponent,
+ * 11 bit mantisse), geen lineaire PCM.
+ * Stereo delay en reverb, fixed-point, zonder heap. De app levert de buffers (op de FM-1: PLAT_POOL). */
 #pragma once
 #include <stdint.h>
 #define FX_DELAY_LEN 32768u
@@ -22,7 +24,7 @@ typedef struct {
     int16_t *shim;
     uint32_t shim_w;
     fx_biquad_t aa[2];
-    int32_t shim_out, shim_hp, shim_amt, shim_fb, in_hp;
+    int32_t shim_out, shim_hp, shim_amt, in_hp;
     int32_t shim_warm; /* uitsluitend post-pitch shimmer filtering */
     int32_t shim_out_r, shim_warm_r; /* tweede, gedecorreleerde shimmer-uitgang */
     /* Alleen shimmer: twee korte allpass diffusers, geen extra PLAT_POOL nodig. */
@@ -33,7 +35,9 @@ typedef struct {
     fx_line_t hd[2][3];
     int32_t fb, damp, mix, mix_to;
     int32_t in_gain; /* Q10, daalt bij grotere SIZE (headroom) */
-    int32_t env; /* piekvolger van de wet-limiter */
+    int32_t env, gain; /* wet-limiter: piekvolger en gain (Q14) */
+    int32_t hall_g, hall_g_to, dir_g, dir_g_to, send, send_to, keep, keep_to; /* shimmerbalans, Q15 */
+    uint32_t rnd; /* dither */
     uint8_t on;
 } fx_reverb_t;
 static inline int32_t fx_soft(int32_t x)

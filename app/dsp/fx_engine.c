@@ -5,7 +5,9 @@
 #define HALL_SAME 560
 #define HALL_CROSS 30
 /* Wet-limiter: houdt de galm onder de knie van fx_soft (24576). */
-#define WET_CEIL 23500
+#define WET_CEIL (20000 * 16) /* Q4 */
+#define SEND_SHIFT 13
+#define SEND_MAX 24000
 
 static inline int32_t sat16(int32_t x) { return x > 32767 ? 32767 : x < -32768 ? -32768 : x; }
 static inline int32_t q15(int32_t a, int32_t b) { return (a * b) / 32768; }
@@ -58,6 +60,47 @@ void fx_delay_run(fx_delay_t *d, int32_t *l, int32_t *r)
     *r += (yr * d->mix) >> 8;
 }
 
+/* De reverb rekent intern in Q4 met veel headroom. In de int16-buffers staat
+ * een drijvende-komma-achtige code: stappen van 1 bij kleine signalen (16x
+ * fijner dan 16-bit PCM), 12 bit precisie bij grote. Afkappen gaat altijd
+ * richting nul, zodat de staart niet kan blijven hangen. */
+#define Q4_MAX (4095 << 10)
+static inline int32_t sat_q4(int32_t x) { return x > Q4_MAX ? Q4_MAX : x < -Q4_MAX ? -Q4_MAX : x; }
+static inline int32_t qm(int32_t a, int32_t g) { return (int32_t)(((int64_t)a * g) / 32768); }
+
+static inline int16_t pack(int32_t x)
+{
+    uint32_t a = (uint32_t)sat_q4(x < 0 ? -x : x), c = a;
+    if (a >= 2048u) {
+        const uint32_t e = 21u - (uint32_t)__builtin_clz(a);
+        c = (e << 11) | ((a >> (e - 1u)) & 2047u);
+    }
+    return (int16_t)(uint16_t)(x < 0 ? c | 0x8000u : c);
+}
+
+static inline int32_t unpack(int16_t s)
+{
+    const uint32_t c = (uint16_t)s, e = (c >> 11) & 15u, m = c & 2047u;
+    const int32_t a = (int32_t)(e ? (2048u + m) << (e - 1u) : m);
+    return c & 0x8000u ? -a : a;
+}
+
+/* Q4 naar audio met TPDF-dither van 1 LSB. Echte stilte blijft stil. */
+static inline int32_t to_audio(uint32_t *rnd, int32_t x)
+{
+    uint32_t n = *rnd;
+    if (!x) return 0;
+    n ^= n << 13; n ^= n >> 17; n ^= n << 5;
+    *rnd = n;
+    return fx_soft((x + (int32_t)(n & 15u) - (int32_t)((n >> 8) & 15u) + 8) >> 4);
+}
+
+static inline void glide(int32_t *x, int32_t to)
+{
+    const int32_t d = to - *x;
+    *x += d > 16 ? 16 : d < -16 ? -16 : d;
+}
+
 void fx_reverb_init(fx_reverb_t *v, int16_t *mem)
 {
     static const uint16_t IN[4] = {347, 521, 787, 1063};
@@ -85,6 +128,9 @@ void fx_reverb_init(fx_reverb_t *v, int16_t *mem)
     }
 #undef TAKE
     v->half[1].phase = 1u << 30;
+    v->gain = 16384;
+    v->hall_g = v->hall_g_to = v->keep = v->keep_to = 32767;
+    v->rnd = 0x2545F491u;
 }
 
 void fx_reverb_set(fx_reverb_t *v, const fx_reverb_par_t *p, int shimmer)
@@ -100,36 +146,42 @@ void fx_reverb_set(fx_reverb_t *v, const fx_reverb_par_t *p, int shimmer)
     v->in_gain = 640 - (int32_t)(p->size > 100 ? 100 : p->size) * 4;
     v->damp = 31500 - p->damp * 150; /* "bright": weinig demping */
     v->mix_to = p->on ? p->mix * 256 / 100 : 0;
-    v->shim_amt = p->on ? shimmer * (230 - p->size) : 0;
-    /* Niveau waarmee de octaaf de tank in gaat. Daalt bij lange galm,
-     * zodat de lus niet kan oplopen. */
-    v->shim_fb = (int32_t)(((int64_t)v->shim_amt * (32768 - v->fb + 2500)) >> 14);
-    if (v->shim_fb > 12000) v->shim_fb = 12000;
+    {
+        /* SHIMMER 0..100. k in Q15; k2 geeft een rustig begin en een sterk eind. */
+        const int32_t s = !p->on || shimmer < 0 ? 0 : shimmer > 100 ? 100 : shimmer;
+        const int32_t k = s * 327, k2 = (k * k) >> 15;
+        v->shim_amt = k;
+        v->hall_g_to = 32767 - ((k2 * 27) >> 5);  /* gewone hall wijkt: tot -16 dB */
+        v->dir_g_to = k + k2;                     /* octaaf in de uitgang: tot 2x */
+        v->keep_to = 32767 - (k >> 5);      /* deel van de tankfeedback wordt octaaf */
+        v->send_to = (int32_t)(((int64_t)k * (32768 - v->fb + 2500)) >> SEND_SHIFT);
+        if (v->send_to > SEND_MAX) v->send_to = SEND_MAX;
+    }
 }
 
 static inline int32_t lp8(int32_t *state, int32_t x, int32_t coef)
 {
-    *state += ((((x * 256) - *state) >> 7) * coef) >> 8;
-    return *state >> 8;
+    *state += (int32_t)((((int64_t)x * 256 - *state) * coef) / 32768);
+    return *state / 256;
 }
 
 static inline void push(fx_line_t *l, int32_t in)
 {
-    l->buf[l->pos] = (int16_t)sat16(in);
+    l->buf[l->pos] = pack(in);
     if (++l->pos == l->len) l->pos = 0;
 }
 
 static inline int32_t ago(const fx_line_t *l, uint32_t k)
 {
     const uint32_t i = l->pos + l->len - k;
-    return l->buf[i >= l->len ? i - l->len : i];
+    return unpack(l->buf[i >= l->len ? i - l->len : i]);
 }
 
 static inline int32_t allpass(fx_line_t *l, int32_t x, int32_t d, int32_t g)
 {
-    const int32_t w = sat16(x + q15(d, g));
+    const int32_t w = sat_q4(x + qm(d, g));
     push(l, w);
-    return d - q15(w, g);
+    return d - qm(w, g);
 }
 
 /* 4-punts (Catmull-Rom) lezing: houdt het hoog open in lange staarten,
@@ -139,15 +191,16 @@ static inline int32_t read_mod(const fx_line_t *l, uint32_t back, int32_t t)
     const int32_t y0 = ago(l, back + 1u), y1 = ago(l, back);
     const int32_t y2 = ago(l, back - 1u), y3 = ago(l, back - 2u);
     int32_t a = 3 * (y1 - y2) + y3 - y0;
-    a = 2 * y0 - 5 * y1 + 4 * y2 - y3 + ((a * t) >> 8);
-    a = y2 - y0 + ((a * t) >> 8);
-    return y1 + ((a * t) >> 9);
+    a = 2 * y0 - 5 * y1 + 4 * y2 - y3 + (int32_t)(((int64_t)a * t) / 256);
+    a = y2 - y0 + (int32_t)(((int64_t)a * t) / 256);
+    return y1 + (int32_t)(((int64_t)a * t) / 512);
 }
 
 static inline int32_t biquad(fx_biquad_t *f, int32_t x, const int16_t *c)
 {
-    const int32_t acc = c[0] * x + c[1] * f->x1 + c[2] * f->x2 - c[3] * f->y1 - c[4] * f->y2 + f->err;
-    const int32_t y = sat16(acc >> 14);
+    const int64_t acc = (int64_t)c[0] * x + (int64_t)c[1] * f->x1 + (int64_t)c[2] * f->x2
+                      - (int64_t)c[3] * f->y1 - (int64_t)c[4] * f->y2 + f->err;
+    const int32_t y = sat_q4((int32_t)(acc >> 14));
     f->err = acc & 16383;
     f->x2 = f->x1; f->x1 = x;
     f->y2 = f->y1; f->y1 = y;
@@ -161,7 +214,7 @@ static inline int32_t shimmer_step(fx_reverb_t *v, int32_t in, int32_t *right)
     const uint32_t w = v->shim_w;
     int32_t out_l = 0, out_r = 0;
     int k;
-    v->shim[w] = (int16_t)sat16(in);
+    v->shim[w] = pack(in);
     for (k = 0; k < 2; k++) {
         uint32_t ph = w + (uint32_t)k * (FX_SHIM_LEN / 2), delay, tri, i, ir;
         int32_t t, sm;
@@ -174,8 +227,8 @@ static inline int32_t shimmer_step(fx_reverb_t *v, int32_t in, int32_t *right)
         if (i >= FX_SHIM_LEN) i -= FX_SHIM_LEN;
         ir = i + FX_SHIM_LEN - 397u; /* ~9 ms stereo spreiding bij 44,1 kHz */
         if (ir >= FX_SHIM_LEN) ir -= FX_SHIM_LEN;
-        out_l += (v->shim[i] * sm) >> 15;
-        out_r += (v->shim[ir] * sm) >> 15;
+        out_l += qm(unpack(v->shim[i]), sm);
+        out_r += qm(unpack(v->shim[ir]), sm);
     }
     v->shim_w = w + 1 == FX_SHIM_LEN ? 0 : w + 1;
     *right = out_r;
@@ -187,12 +240,12 @@ static inline int32_t shimmer_step(fx_reverb_t *v, int32_t in, int32_t *right)
 static inline int32_t shimmer_diffuse(int16_t *buf, uint16_t *pos,
                                       uint16_t len, int32_t x)
 {
-    const int32_t delayed = buf[*pos];
+    const int32_t delayed = unpack(buf[*pos]);
     const int32_t g = 24576; /* allpass 0,75 */
-    const int32_t write = sat16(x + q15(delayed, g));
-    buf[*pos] = (int16_t)write;
+    const int32_t write = sat_q4(x + qm(delayed, g));
+    buf[*pos] = pack(write);
     if (++*pos == len) *pos = 0;
-    return delayed - q15(write, g);
+    return delayed - qm(write, g);
 }
 
 /* Sinusachtige LFO (smoothstep over de driehoek), in Q8 samples. Diepte 20
@@ -204,14 +257,12 @@ static inline uint32_t hall_lfo(uint32_t tri)
     return 1536u + ((y * 5u) >> 3);
 }
 
-/* Drie allpasses in serie smeren losse taps uit tot een dichte wolk.
- * Kwart schaal in de buffers houdt 2 bits extra headroom. */
+/* Drie allpasses in serie smeren losse taps uit tot een dichte wolk. */
 static inline int32_t hall_diffuse(fx_line_t *d, int32_t x)
 {
     int i;
-    x /= 4;
     for (i = 0; i < 3; i++) x = allpass(&d[i], x, ago(&d[i], d[i].len), 20480);
-    return x * 4;
+    return x;
 }
 
 void fx_reverb_run(fx_reverb_t *v, int32_t *l, int32_t *r)
@@ -223,9 +274,14 @@ void fx_reverb_run(fx_reverb_t *v, int32_t *l, int32_t *r)
     int32_t in, wl, wr, hl, hr, outl, outr, fed[2];
     int i;
     ramp(&v->mix, v->mix_to);
+    glide(&v->hall_g, v->hall_g_to);
+    glide(&v->dir_g, v->dir_g_to);
+    glide(&v->keep, v->keep_to);
+    glide(&v->send, v->send_to);
 
     in = ago(&v->pre, v->pre.len);
-    push(&v->pre, v->on ? (sat16((*l + *r) / 2) * v->in_gain) >> 10 : 0);
+    /* Intern Q4 (audio x 16). */
+    push(&v->pre, v->on ? (sat16((*l + *r) / 2) * v->in_gain) >> 6 : 0);
     in -= lp8(&v->in_hp, in, 165); /* low cut ~35 Hz */
     for (i = 0; i < 4; i++) in = allpass(&v->ap[i], in, ago(&v->ap[i], v->ap[i].len), IG[i]);
 
@@ -246,8 +302,8 @@ void fx_reverb_run(fx_reverb_t *v, int32_t *l, int32_t *r)
     hl = hl * 3 / 4;
     hr = hr * 3 / 4;
 
-    fed[0] = q15(ago(&b->d2, b->d2.len), v->fb);
-    fed[1] = q15(ago(&a->d2, a->d2.len), v->fb);
+    fed[0] = qm(qm(ago(&b->d2, b->d2.len), v->fb), v->keep);
+    fed[1] = qm(qm(ago(&a->d2, a->d2.len), v->fb), v->keep);
     for (i = 0; i < 2; i++) {
         fx_half_t *h = &v->half[i];
         const uint32_t m = h->phase += RATE[i];
@@ -256,22 +312,22 @@ void fx_reverb_run(fx_reverb_t *v, int32_t *l, int32_t *r)
         const uint32_t back = h->ap1.len - (off >> 8) - 1u;
         int32_t d0 = read_mod(&h->ap1, back, (int32_t)(off & 255)), x;
         /* Shimmer: links in de ene tankhelft, rechts in de andere. */
-        x = allpass(&h->ap1, in + fed[i] + q15(i ? v->shim_out_r : v->shim_out, v->shim_fb), d0, -22938);
+        x = allpass(&h->ap1, in + fed[i] + qm(i ? v->shim_out_r : v->shim_out, v->send), d0, -22938);
         d0 = ago(&h->d1, h->d1.len);
         push(&h->d1, x);
         x = lp8(&h->lp, d0, v->damp);
         x -= lp8(&h->hp, x, 140);
-        x = q15(x, v->fb);
+        x = qm(x, v->fb);
         x = allpass(&h->ap2, x, ago(&h->ap2, h->ap2.len), 16384);
         push(&h->d2, x);
     }
 
     if (v->shim_amt) {
-        int32_t s = biquad(&v->aa[0], sat16((wl + wr) / 2), AA[0]);
+        int32_t s = biquad(&v->aa[0], sat_q4((wl + wr) / 2), AA[0]);
         s = biquad(&v->aa[1], s, AA[1]);
         s -= lp8(&v->shim_hp, s, 165); /* low cut ~35 Hz */
-        /* Post-pitch high cut ~8 kHz. De octaaf gaat alleen via de tank naar
-         * buiten, nooit rechtstreeks. */
+        /* Post-pitch high cut ~8 kHz. De octaaf gaat de tank in en ook,
+         * stereo en gediffundeerd, naar de uitgang. */
         {
             int32_t raw_r;
             int32_t raw_l = shimmer_step(v, s, &raw_r);
@@ -282,8 +338,8 @@ void fx_reverb_run(fx_reverb_t *v, int32_t *l, int32_t *r)
                                 &v->shim_diff_pos_l, 149u, warm_l);
             int32_t wide_r = shimmer_diffuse(v->shim_diff_r,
                                 &v->shim_diff_pos_r, 211u, warm_r);
-            v->shim_out = sat16(wide_l);
-            v->shim_out_r = sat16(wide_r);
+            v->shim_out = sat_q4(wide_l);
+            v->shim_out_r = sat_q4(wide_r);
         }
     } else {
         v->shim_out = 0;
@@ -294,24 +350,28 @@ void fx_reverb_run(fx_reverb_t *v, int32_t *l, int32_t *r)
          * ze worden opnieuw gevuld bij de volgende activatie. */
     }
 
-    /* Altijd laten lopen, zodat de diffusers geen oude resten bevatten. */
+    /* Hall wijkt naarmate SHIMMER opengaat; de octaaf (L en R apart) komt
+     * erbij vóór de uitgangsdiffusers. */
+    hl = qm(hl, v->hall_g) + qm(v->shim_out, v->dir_g);
+    hr = qm(hr, v->hall_g) + qm(v->shim_out_r, v->dir_g);
     hl = hall_diffuse(v->hd[0], hl);
     hr = hall_diffuse(v->hd[1], hr);
-
-    outl = (hl * HALL_SAME - hr * HALL_CROSS) / 256;
-    outr = (hr * HALL_SAME - hl * HALL_CROSS) / 256;
+    outl = (int32_t)(((int64_t)hl * HALL_SAME - (int64_t)hr * HALL_CROSS) / 256);
+    outr = (int32_t)(((int64_t)hr * HALL_SAME - (int64_t)hl * HALL_CROSS) / 256);
     {
-        /* Stereo gekoppeld: direct terugregelen, rustig herstellen (~0,2 s). */
+        /* Stereo gekoppelde limiter: in ~1 ms omlaag, rustig herstellen. */
         const int32_t al = outl < 0 ? -outl : outl, ar = outr < 0 ? -outr : outr;
         const int32_t pk = al > ar ? al : ar;
+        int32_t want = 16384;
         v->env -= (v->env + 8191) >> 13;
         if (pk > v->env) v->env = pk;
-        if (v->env > WET_CEIL) {
-            const int32_t g = (WET_CEIL << 14) / v->env; /* Q14 */
-            outl = (int32_t)(((int64_t)outl * g) >> 14);
-            outr = (int32_t)(((int64_t)outr * g) >> 14);
-        }
+        if (v->env > WET_CEIL) want = (int32_t)(((int64_t)WET_CEIL << 14) / v->env);
+        if (want < v->gain) v->gain = want;
+        else if (want < v->gain) v->gain = want;
+        else v->gain += (want - v->gain) / 32;
+        outl = (int32_t)(((int64_t)outl * v->gain) >> 14);
+        outr = (int32_t)(((int64_t)outr * v->gain) >> 14);
     }
-    *l += (outl * v->mix) >> 8;
-    *r += (outr * v->mix) >> 8;
+    *l += to_audio(&v->rnd, (int32_t)(((int64_t)outl * v->mix) >> 8));
+    *r += to_audio(&v->rnd, (int32_t)(((int64_t)outr * v->mix) >> 8));
 }
