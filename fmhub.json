@@ -1,0 +1,9 @@
+{
+  "what": "CZFM-101: Casio CZ-101 style phase distortion synthesizer firmware for the M-VAVE FM-1.",
+  "author": "DanielB2810",
+  "kinds": ["synth"],
+  "image": "card.jpg.jpg",
+  "color": "#FF7A00",
+  "sounds": "none",
+  "verify": "hub-f376bc3c"
+}
