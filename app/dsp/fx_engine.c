@@ -86,6 +86,12 @@ void fx_reverb_set(fx_reverb_t *v, const fx_reverb_par_t *p, int shimmer)
     v->mix_to = p->on ? p->mix * 256 / 100 : 0;
     v->shim_amt = p->on ? shimmer * (230 - p->size) : 0;
     v->shim_fb = p->size <= 75 ? v->shim_amt : v->shim_amt * (100 - (p->size - 75) * 2) / 100;
+    /* Alleen de shimmer-feedback iets langer laten doorzingen.
+     * De gewone hall-feedback (v->fb) blijft volledig ongewijzigd. */
+    if (v->shim_fb > 0) {
+        int32_t longer = v->shim_fb + v->shim_fb / 4;
+        v->shim_fb = longer > 26000 ? 26000 : longer;
+    }
 }
 
 static inline int32_t lp8(int32_t *state, int32_t x, int32_t coef)
@@ -227,8 +233,8 @@ void fx_reverb_run(fx_reverb_t *v, int32_t *l, int32_t *r)
              * De pitch, stereodiffusie en filtering blijven altijd gelijk. */
             v->shim_out = sat16((wide_l + wide_r) / 2);
             v->shim_out_r = wide_r;
-            wl += q15(wide_l, v->shim_amt) * 5 / 4;
-            wr += q15(wide_r, v->shim_amt) * 5 / 4;
+            wl += q15(wide_l, v->shim_amt) * 3 / 2;
+            wr += q15(wide_r, v->shim_amt) * 3 / 2;
         }
     } else {
         v->shim_out = 0;
