@@ -1,6 +1,10 @@
 #include "fx_engine.h"
 #include "cz_libc.h"
 
+/* Q8. Verhouding (SAME + CROSS) / (SAME - CROSS) = 1,35 / 0,65. */
+#define HALL_SAME 521
+#define HALL_CROSS 182
+
 static inline int32_t sat16(int32_t x) { return x > 32767 ? 32767 : x < -32768 ? -32768 : x; }
 static inline int32_t q15(int32_t a, int32_t b) { return (a * b) / 32768; }
 static inline void ramp(int32_t *x, int32_t to) { if (*x < to) ++*x; else if (*x > to) --*x; }
@@ -68,8 +72,16 @@ void fx_reverb_init(fx_reverb_t *v, int16_t *mem)
         TAKE(v->half[i].ap2, T[i][2]);
         TAKE(v->half[i].d2, T[i][3]);
     }
-#undef TAKE
     v->shim = mem;
+    {
+        static const uint16_t HD[2][3] = {{149, 397, 1051}, {193, 461, 1187}};
+        int k;
+        for (k = 0; k < 2; k++) {
+            mem = k ? v->hall_r : v->hall_l;
+            for (i = 0; i < 3; i++) TAKE(v->hd[k][i], HD[k][i]);
+        }
+    }
+#undef TAKE
     v->half[1].phase = 1u << 30;
 }
 
@@ -170,13 +182,33 @@ static inline int32_t shimmer_diffuse(int16_t *buf, uint16_t *pos,
     return delayed - q15(write, g);
 }
 
+/* Sinusachtige LFO (smoothstep over de driehoek), in Q8 samples. Diepte 20
+ * samples rond hetzelfde midden (16) als voorheen: 6..26, binnen FX_MOD_ROOM. */
+static inline uint32_t hall_lfo(uint32_t tri)
+{
+    const uint32_t s = (tri * tri) >> 13;
+    const uint32_t y = (s * (3u * 8192u - 2u * tri)) >> 13;
+    return 1536u + ((y * 5u) >> 3);
+}
+
+/* Drie allpasses in serie smeren losse taps uit tot een dichte wolk.
+ * Halve schaal in de buffers houdt 1 bit extra headroom. */
+static inline int32_t hall_diffuse(fx_line_t *d, int32_t x)
+{
+    int i;
+    x /= 2;
+    for (i = 0; i < 3; i++) x = allpass(&d[i], x, ago(&d[i], d[i].len), 20480);
+    return x * 2;
+}
+
 void fx_reverb_run(fx_reverb_t *v, int32_t *l, int32_t *r)
 {
     static const int16_t IG[4] = {24576, 24576, 20480, 20480};
     static const uint32_t RATE[2] = {51600, 69200};
     static const int16_t AA[2][5] = {{1880, 3761, 1880, -11328, 2465}, {2503, 5007, 2503, -15080, 8709}};
     fx_half_t *a = &v->half[0], *b = &v->half[1];
-    int32_t in, wl, wr, fed[2];
+    const int old = FX_HALL_SHIMMER_EXACT && v->shim_amt;
+    int32_t in, wl, wr, hl, hr, sl = 0, sr = 0, outl, outr, fed[2];
     int i;
     ramp(&v->mix, v->mix_to);
 
@@ -190,15 +222,26 @@ void fx_reverb_run(fx_reverb_t *v, int32_t *l, int32_t *r)
        - ago(&a->d1, 2949) - ago(&a->ap2, 277) - ago(&a->d2, 1580);
     wr = ago(&a->d1, 523) + ago(&a->d1, 4533) - ago(&a->ap2, 1820) + ago(&a->d2, 3700)
        - ago(&b->d1, 3128) - ago(&b->ap2, 496) - ago(&b->d2, 179);
+    /* De hall-uitgang gebruikt de vroege taps (394 en 523) niet. wl/wr
+     * houden ze wel: dat is de ongewijzigde bron van de shimmer. */
+    hl = wl - ago(&b->d1, 394);
+    hr = wr - ago(&a->d1, 523);
+    /* Zachte aanzwelling (1/4, dan 1/2 niveau) vóór de volle taps; de
+     * diffusers hieronder smeren ze uit, zodat er geen losse tik ontstaat. */
+    hl += ago(&b->d1, 1151) / 4 + ago(&b->d1, 2053) / 2;
+    hr += ago(&a->d1, 1307) / 4 + ago(&a->d1, 2239) / 2;
     wl = wl * 3 / 4;
     wr = wr * 3 / 4;
+    hl = hl * 3 / 4;
+    hr = hr * 3 / 4;
 
     fed[0] = q15(ago(&b->d2, b->d2.len), v->fb);
     fed[1] = q15(ago(&a->d2, a->d2.len), v->fb);
     for (i = 0; i < 2; i++) {
         fx_half_t *h = &v->half[i];
         const uint32_t m = h->phase += RATE[i];
-        const uint32_t off = ((m >> 31) ? ~m << 1 : m << 1) >> 19;
+        const uint32_t tri = ((m >> 31) ? ~m << 1 : m << 1) >> 19;
+        const uint32_t off = old ? tri : hall_lfo(tri);
         const uint32_t back = h->ap1.len - (off >> 8) - 1u;
         int32_t d0 = ago(&h->ap1, back), x;
         d0 += ((ago(&h->ap1, back - 1u) - d0) * (int32_t)(off & 255)) >> 8;
@@ -233,8 +276,8 @@ void fx_reverb_run(fx_reverb_t *v, int32_t *l, int32_t *r)
              * De pitch, stereodiffusie en filtering blijven altijd gelijk. */
             v->shim_out = sat16((wide_l + wide_r) / 2);
             v->shim_out_r = wide_r;
-            wl += q15(wide_l, v->shim_amt) * 3 / 2;
-            wr += q15(wide_r, v->shim_amt) * 3 / 2;
+            sl = q15(wide_l, v->shim_amt) * 3 / 2;
+            sr = q15(wide_r, v->shim_amt) * 3 / 2;
         }
     } else {
         v->shim_out = 0;
@@ -245,6 +288,20 @@ void fx_reverb_run(fx_reverb_t *v, int32_t *l, int32_t *r)
          * ze worden opnieuw gevuld bij de volgende activatie. */
     }
 
-    *l += (fx_soft((wl * 10 - wr * 2) / 5) * v->mix) >> 8;
-    *r += (fx_soft((wr * 10 - wl * 2) / 5) * v->mix) >> 8;
+    /* Altijd laten lopen, zodat de diffusers geen oude resten bevatten. */
+    hl = hall_diffuse(v->hd[0], hl);
+    hr = hall_diffuse(v->hd[1], hr);
+
+    if (old) {
+        wl += sl;
+        wr += sr;
+        outl = (wl * 10 - wr * 2) / 5;
+        outr = (wr * 10 - wl * 2) / 5;
+    } else {
+        /* Hall: side/mid = 1,35 / 0,65. Shimmer: exact de oude matrix. */
+        outl = (hl * HALL_SAME - hr * HALL_CROSS) / 256 + (sl * 10 - sr * 2) / 5;
+        outr = (hr * HALL_SAME - hl * HALL_CROSS) / 256 + (sr * 10 - sl * 2) / 5;
+    }
+    *l += (fx_soft(outl) * v->mix) >> 8;
+    *r += (fx_soft(outr) * v->mix) >> 8;
 }

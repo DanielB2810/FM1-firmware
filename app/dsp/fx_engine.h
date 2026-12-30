@@ -6,6 +6,15 @@
 #define FX_SHIM_LEN 2816u
 #define FX_MOD_ROOM 32u
 #define FX_REVERB_LEN (FX_PRE_LEN + 2718u + 12570u + 12430u + 2u * FX_MOD_ROOM + FX_SHIM_LEN)
+/* 0 = de nieuwe hall staat altijd aan. 1 = zodra shimmer actief is, draait de
+ * oude hall (bit-identiek aan de vorige versie); handig voor een A/B-test. */
+#ifndef FX_HALL_SHIMMER_EXACT
+#define FX_HALL_SHIMMER_EXACT 0
+#endif
+/* Uitgangsdiffusie van de hall: 3 allpasses per kanaal. Ligt in fx_reverb_t,
+ * niet in PLAT_POOL. */
+#define FX_HALL_DIFF_L (149u + 397u + 1051u)
+#define FX_HALL_DIFF_R (193u + 461u + 1187u)
 typedef struct { uint8_t on, sync, time10, feedback, damp, mix; } fx_delay_par_t;
 typedef struct { uint8_t on, size, damp, mix; } fx_reverb_par_t;
 typedef struct { int16_t *l, *r; uint32_t w, target_q8, cur_q8; int32_t lp_l, lp_r, fb, coef, mix, mix_to; uint8_t on; } fx_delay_t;
@@ -24,6 +33,9 @@ typedef struct {
     /* Alleen shimmer: twee korte allpass diffusers, geen extra PLAT_POOL nodig. */
     int16_t shim_diff_l[149], shim_diff_r[211];
     uint16_t shim_diff_pos_l, shim_diff_pos_r;
+    /* Alleen hall: uitgangsdiffusers. */
+    int16_t hall_l[FX_HALL_DIFF_L], hall_r[FX_HALL_DIFF_R];
+    fx_line_t hd[2][3];
     int32_t fb, damp, mix, mix_to;
     uint8_t on;
 } fx_reverb_t;
