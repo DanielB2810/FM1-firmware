@@ -1,6 +1,9 @@
 #include "fx_engine.h"
 #include "cz_libc.h"
 
+/* Hulpfuncties in de audiolus altijd inlinen, ook in een debug-build. */
+#define FX_HOT static inline __attribute__((always_inline))
+
 /* Q8. Kleine CROSS: open en breed zonder tegenfase. */
 #define HALL_SAME 560
 #define HALL_CROSS 30
@@ -65,28 +68,38 @@ void fx_delay_run(fx_delay_t *d, int32_t *l, int32_t *r)
  * fijner dan 16-bit PCM), 12 bit precisie bij grote. Afkappen gaat altijd
  * richting nul, zodat de staart niet kan blijven hangen. */
 #define Q4_MAX (4095 << 10)
-static inline int32_t sat_q4(int32_t x) { return x > Q4_MAX ? Q4_MAX : x < -Q4_MAX ? -Q4_MAX : x; }
-static inline int32_t qm(int32_t a, int32_t g) { return (int32_t)(((int64_t)a * g) / 32768); }
+FX_HOT int32_t sat_q4(int32_t x) { return x > Q4_MAX ? Q4_MAX : x < -Q4_MAX ? -Q4_MAX : x; }
+FX_HOT int32_t qm(int32_t a, int32_t g) { return (int32_t)(((int64_t)a * g) / 32768); }
 
-static inline int16_t pack(int32_t x)
+/* Zonder sprongen: dit draait tientallen keren per sample. */
+FX_HOT int16_t pack(int32_t x)
 {
-    uint32_t a = (uint32_t)sat_q4(x < 0 ? -x : x), c = a;
-    if (a >= 2048u) {
-        const uint32_t e = 21u - (uint32_t)__builtin_clz(a);
-        c = (e << 11) | ((a >> (e - 1u)) & 2047u);
-    }
-    return (int16_t)(uint16_t)(x < 0 ? c | 0x8000u : c);
+    const uint32_t neg = (uint32_t)(x >> 31);
+    uint32_t a = ((uint32_t)x ^ neg) - neg, e;
+    a = a > Q4_MAX ? Q4_MAX : a;
+    e = 20u - (uint32_t)__builtin_clz(a | 2048u);
+    return (int16_t)(uint16_t)(((e << 11) + (a >> e)) | (neg & 0x8000u));
 }
 
-static inline int32_t unpack(int16_t s)
+FX_HOT int32_t unpack(int16_t s)
 {
-    const uint32_t c = (uint16_t)s, e = (c >> 11) & 15u, m = c & 2047u;
-    const int32_t a = (int32_t)(e ? (2048u + m) << (e - 1u) : m);
-    return c & 0x8000u ? -a : a;
+    const uint32_t c = (uint16_t)s, e = (c >> 11) & 15u, n = (e + 15u) >> 4; /* n = (e != 0) */
+    const uint32_t a = ((c & 2047u) | (n << 11)) << (e - n);
+    const uint32_t neg = 0u - (c >> 15);
+    return (int32_t)((a ^ neg) - neg);
+}
+
+/* (WET_CEIL << 14) / env met alleen een 32-bit deling. Een 64-bit deling is
+ * op een 32-bit CPU een trage bibliotheekaanroep. Geldig voor env > WET_CEIL. */
+FX_HOT int32_t limit_gain(int32_t env)
+{
+    const uint32_t n = (uint32_t)WET_CEIL << 13, d = (uint32_t)env;
+    const uint32_t q = n / d, r = n - q * d;
+    return (int32_t)(2u * q + (2u * r >= d));
 }
 
 /* Q4 naar audio met TPDF-dither van 1 LSB. Echte stilte blijft stil. */
-static inline int32_t to_audio(uint32_t *rnd, int32_t x)
+FX_HOT int32_t to_audio(uint32_t *rnd, int32_t x)
 {
     uint32_t n = *rnd;
     if (!x) return 0;
@@ -95,7 +108,7 @@ static inline int32_t to_audio(uint32_t *rnd, int32_t x)
     return fx_soft((x + (int32_t)(n & 15u) - (int32_t)((n >> 8) & 15u) + 8) >> 4);
 }
 
-static inline void glide(int32_t *x, int32_t to)
+FX_HOT void glide(int32_t *x, int32_t to)
 {
     const int32_t d = to - *x;
     *x += d > 16 ? 16 : d < -16 ? -16 : d;
@@ -156,28 +169,29 @@ void fx_reverb_set(fx_reverb_t *v, const fx_reverb_par_t *p, int shimmer)
         v->keep_to = 32767 - (k >> 5);      /* deel van de tankfeedback wordt octaaf */
         v->send_to = (int32_t)(((int64_t)k * (32768 - v->fb + 2500)) >> SEND_SHIFT);
         if (v->send_to > SEND_MAX) v->send_to = SEND_MAX;
+        v->send_to = (v->send_to * 225) >> 8; /* 12% minder shimmer-feedback */
     }
 }
 
-static inline int32_t lp8(int32_t *state, int32_t x, int32_t coef)
+FX_HOT int32_t lp8(int32_t *state, int32_t x, int32_t coef)
 {
     *state += (int32_t)((((int64_t)x * 256 - *state) * coef) / 32768);
     return *state / 256;
 }
 
-static inline void push(fx_line_t *l, int32_t in)
+FX_HOT void push(fx_line_t *l, int32_t in)
 {
     l->buf[l->pos] = pack(in);
     if (++l->pos == l->len) l->pos = 0;
 }
 
-static inline int32_t ago(const fx_line_t *l, uint32_t k)
+FX_HOT int32_t ago(const fx_line_t *l, uint32_t k)
 {
     const uint32_t i = l->pos + l->len - k;
     return unpack(l->buf[i >= l->len ? i - l->len : i]);
 }
 
-static inline int32_t allpass(fx_line_t *l, int32_t x, int32_t d, int32_t g)
+FX_HOT int32_t allpass(fx_line_t *l, int32_t x, int32_t d, int32_t g)
 {
     const int32_t w = sat_q4(x + qm(d, g));
     push(l, w);
@@ -186,7 +200,7 @@ static inline int32_t allpass(fx_line_t *l, int32_t x, int32_t d, int32_t g)
 
 /* 4-punts (Catmull-Rom) lezing: houdt het hoog open in lange staarten,
  * waar lineaire interpolatie elke ronde hoog wegneemt. */
-static inline int32_t read_mod(const fx_line_t *l, uint32_t back, int32_t t)
+FX_HOT int32_t read_mod(const fx_line_t *l, uint32_t back, int32_t t)
 {
     const int32_t y0 = ago(l, back + 1u), y1 = ago(l, back);
     const int32_t y2 = ago(l, back - 1u), y3 = ago(l, back - 2u);
@@ -196,7 +210,7 @@ static inline int32_t read_mod(const fx_line_t *l, uint32_t back, int32_t t)
     return y1 + (int32_t)(((int64_t)a * t) / 512);
 }
 
-static inline int32_t biquad(fx_biquad_t *f, int32_t x, const int16_t *c)
+FX_HOT int32_t biquad(fx_biquad_t *f, int32_t x, const int16_t *c)
 {
     const int64_t acc = (int64_t)c[0] * x + (int64_t)c[1] * f->x1 + (int64_t)c[2] * f->x2
                       - (int64_t)c[3] * f->y1 - (int64_t)c[4] * f->y2 + f->err;
@@ -209,7 +223,7 @@ static inline int32_t biquad(fx_biquad_t *f, int32_t x, const int16_t *c)
 
 /* Twee coherente octaaflezingen uit dezelfde ring: rechts een kleine
  * vertraging in het bronmateriaal. Geen extra ringbuffer nodig. */
-static inline int32_t shimmer_step(fx_reverb_t *v, int32_t in, int32_t *right)
+FX_HOT int32_t shimmer_step(fx_reverb_t *v, int32_t in, int32_t *right)
 {
     const uint32_t w = v->shim_w;
     int32_t out_l = 0, out_r = 0;
@@ -237,7 +251,7 @@ static inline int32_t shimmer_step(fx_reverb_t *v, int32_t in, int32_t *right)
 
 /* Kleine stereo diffusie uitsluitend in het shimmerpad.
  * De bestaande hall-tank en delay blijven byte-voor-byte hetzelfde. */
-static inline int32_t shimmer_diffuse(int16_t *buf, uint16_t *pos,
+FX_HOT int32_t shimmer_diffuse(int16_t *buf, uint16_t *pos,
                                       uint16_t len, int32_t x)
 {
     const int32_t delayed = unpack(buf[*pos]);
@@ -250,7 +264,7 @@ static inline int32_t shimmer_diffuse(int16_t *buf, uint16_t *pos,
 
 /* Sinusachtige LFO (smoothstep over de driehoek), in Q8 samples. Diepte 20
  * samples rond hetzelfde midden (16) als voorheen: 6..26, binnen FX_MOD_ROOM. */
-static inline uint32_t hall_lfo(uint32_t tri)
+FX_HOT uint32_t hall_lfo(uint32_t tri)
 {
     const uint32_t s = (tri * tri) >> 13;
     const uint32_t y = (s * (3u * 8192u - 2u * tri)) >> 13;
@@ -258,7 +272,7 @@ static inline uint32_t hall_lfo(uint32_t tri)
 }
 
 /* Drie allpasses in serie smeren losse taps uit tot een dichte wolk. */
-static inline int32_t hall_diffuse(fx_line_t *d, int32_t x)
+FX_HOT int32_t hall_diffuse(fx_line_t *d, int32_t x)
 {
     int i;
     for (i = 0; i < 3; i++) x = allpass(&d[i], x, ago(&d[i], d[i].len), 20480);
@@ -365,7 +379,7 @@ void fx_reverb_run(fx_reverb_t *v, int32_t *l, int32_t *r)
         int32_t want = 16384;
         v->env -= (v->env + 8191) >> 13;
         if (pk > v->env) v->env = pk;
-        if (v->env > WET_CEIL) want = (int32_t)(((int64_t)WET_CEIL << 14) / v->env);
+        if (v->env > WET_CEIL) want = limit_gain(v->env);
         if (want < v->gain) v->gain = want;
         else if (want < v->gain) v->gain = want;
         else v->gain += (want - v->gain) / 32;
