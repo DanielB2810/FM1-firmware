@@ -23,7 +23,9 @@ typedef struct {
     int32_t shim_out_r, shim_warm_r; /* tweede, gedecorreleerde shimmer-uitgang */
     /* Alleen shimmer: twee korte allpass diffusers, geen extra PLAT_POOL nodig. */
     int16_t shim_diff_l[149], shim_diff_r[211];
+    int16_t shim_air_l[83], shim_air_r[127];
     uint16_t shim_diff_pos_l, shim_diff_pos_r;
+    uint16_t shim_air_pos_l, shim_air_pos_r;
     int32_t fb, damp, mix, mix_to;
     uint8_t on;
 } fx_reverb_t;
