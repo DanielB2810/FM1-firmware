@@ -19,7 +19,7 @@ typedef struct {
     fx_delay_par_t dly;
     fx_reverb_par_t rev;
     uint8_t user[NUSER][128];
-    uint8_t shimmer;                /* achteraan: oude opgeslagen slots blijven op hun plek */
+    uint8_t gereserveerd;           /* was shimmer; houdt de grootte van opgeslagen instellingen gelijk */
 } settings_t;
 _Static_assert(__builtin_offsetof(settings_t, user) == 22, "indeling van opgeslagen slots");
 _Static_assert(sizeof(settings_t) <= PLAT_STORE_MAX, "instellingen passen in een object");
@@ -106,7 +106,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     if (fx_dirty) {
         fx_dirty = 0;
         fx_delay_set(&dly, &set.dly, RATE, beat);
-        fx_reverb_set(&rev, &set.rev, set.shimmer);
+        fx_reverb_set(&rev, &set.rev);
     }
     for (i = 0; i < n; i++) {
         int32_t l = cz_resamp_next(&rs, pull, &cz), r = l;
@@ -138,12 +138,11 @@ static struct {
     uint8_t note[NKEYS], page, line, env, step, slot, edited, redraw;
 } ui;
 
-/* elke preset start droog: delay, reverb en shimmer zet je zelf aan */
+/* elke preset start droog: delay en reverb zet je zelf aan */
 static void fx_dry(void)
 {
     set.dly.on = set.dly.mix = 0;
     set.rev.on = set.rev.mix = 0;
-    set.shimmer = 0;
     fx_dirty = 1;
 }
 
@@ -335,7 +334,6 @@ static param_t param(int k)
         if (k == 0) p = (param_t){"SIZE", set.rev.size, 0, 100, 0};
         else if (k == 1) p = (param_t){"DAMPING", set.rev.damp, 0, 100, 0};
         else if (k == 2) p = (param_t){"MIX", set.rev.mix, 0, 100, 0};
-        else p = (param_t){"SHIMMER", set.shimmer, 0, 100, 0};
         break;
     case P_GLOBAL:
         if (k == 0) p = (param_t){"BEND RANGE", set.bend_range, 0, 12, 0};
@@ -414,7 +412,6 @@ static void change(int k, int delta)
         if (k == 0) set.rev.size = (uint8_t)v;
         else if (k == 1) set.rev.damp = (uint8_t)v;
         else if (k == 2) { set.rev.mix = (uint8_t)v; set.rev.on = v != 0; }
-        else set.shimmer = (uint8_t)v;
         break;
     case P_GLOBAL:
         if (k == 0) set.bend_range = (uint8_t)v;
@@ -635,7 +632,6 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "bend")) *got = cz.bend;
     else if (!strcmp(what, "dlymix")) *got = set.dly.mix;
     else if (!strcmp(what, "revon")) *got = set.rev.on;
-    else if (!strcmp(what, "shimmer")) *got = set.shimmer;
     else if (!strcmp(what, "lfo")) *got = cz.lfo_out;
     else return 0;
     return 1;
