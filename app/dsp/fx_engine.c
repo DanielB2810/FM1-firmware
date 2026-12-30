@@ -123,14 +123,16 @@ static inline int32_t biquad(fx_biquad_t *f, int32_t x, const int16_t *c)
     return y;
 }
 
-static inline int32_t shimmer_step(fx_reverb_t *v, int32_t in)
+/* Twee coherente octaaflezingen uit dezelfde ring: rechts een kleine
+ * vertraging in het bronmateriaal. Geen extra ringbuffer nodig. */
+static inline int32_t shimmer_step(fx_reverb_t *v, int32_t in, int32_t *right)
 {
     const uint32_t w = v->shim_w;
-    int32_t out = 0;
+    int32_t out_l = 0, out_r = 0;
     int k;
     v->shim[w] = (int16_t)sat16(in);
     for (k = 0; k < 2; k++) {
-        uint32_t ph = w + (uint32_t)k * (FX_SHIM_LEN / 2), delay, tri, i;
+        uint32_t ph = w + (uint32_t)k * (FX_SHIM_LEN / 2), delay, tri, i, ir;
         int32_t t, sm;
         if (ph >= FX_SHIM_LEN) ph -= FX_SHIM_LEN;
         delay = FX_SHIM_LEN - ph;
@@ -139,10 +141,27 @@ static inline int32_t shimmer_step(fx_reverb_t *v, int32_t in)
         sm = (((t * t) >> 15) * ((3 * 32768 - 2 * t) >> 2)) >> 13;
         i = w + FX_SHIM_LEN - delay;
         if (i >= FX_SHIM_LEN) i -= FX_SHIM_LEN;
-        out += (v->shim[i] * sm) >> 15;
+        ir = i + FX_SHIM_LEN - 397u; /* ~9 ms stereo spreiding bij 44,1 kHz */
+        if (ir >= FX_SHIM_LEN) ir -= FX_SHIM_LEN;
+        out_l += (v->shim[i] * sm) >> 15;
+        out_r += (v->shim[ir] * sm) >> 15;
     }
     v->shim_w = w + 1 == FX_SHIM_LEN ? 0 : w + 1;
-    return out;
+    *right = out_r;
+    return out_l;
+}
+
+/* Kleine stereo diffusie uitsluitend in het shimmerpad.
+ * De bestaande hall-tank en delay blijven byte-voor-byte hetzelfde. */
+static inline int32_t shimmer_diffuse(int16_t *buf, uint16_t *pos,
+                                      uint16_t len, int32_t x)
+{
+    const int32_t delayed = buf[*pos];
+    const int32_t g = 24576; /* allpass 0,75 */
+    const int32_t write = sat16(x + q15(delayed, g));
+    buf[*pos] = (int16_t)write;
+    if (++*pos == len) *pos = 0;
+    return delayed - q15(write, g);
 }
 
 void fx_reverb_run(fx_reverb_t *v, int32_t *l, int32_t *r)
@@ -194,11 +213,30 @@ void fx_reverb_run(fx_reverb_t *v, int32_t *l, int32_t *r)
         /* Alleen de shimmer krijgt een zachte post-pitch high-cut.
          * Dezelfde klank bij alle standen: de knop regelt uitsluitend sterkte.
          * De bestaande stereo hall-tank verspreidt de octaaflaag. */
-        v->shim_out = lp8(&v->shim_warm, shimmer_step(v, s), 12000);
-        /* Geen rauwe mono shimmer rechtstreeks op wl/wr. */
+        {
+            int32_t raw_r;
+            int32_t raw_l = shimmer_step(v, s, &raw_r);
+            /* Zelfde warme klank voor beide kanalen; alleen tijdsdecorrelatie. */
+            int32_t warm_l = lp8(&v->shim_warm, raw_l, 25000);
+            int32_t warm_r = lp8(&v->shim_warm_r, raw_r, 25000);
+            int32_t wide_l = shimmer_diffuse(v->shim_diff_l,
+                                &v->shim_diff_pos_l, 149u, warm_l);
+            int32_t wide_r = shimmer_diffuse(v->shim_diff_r,
+                                &v->shim_diff_pos_r, 211u, warm_r);
+            /* De bestaande shimmerregelaar schaalt uitsluitend het niveau.
+             * De pitch, stereodiffusie en filtering blijven altijd gelijk. */
+            v->shim_out = sat16((wide_l + wide_r) / 2);
+            v->shim_out_r = wide_r;
+            wl += q15(wide_l, v->shim_amt) * 3 / 4;
+            wr += q15(wide_r, v->shim_amt) * 3 / 4;
+        }
     } else {
         v->shim_out = 0;
+        v->shim_out_r = 0;
         v->shim_warm = 0;
+        v->shim_warm_r = 0;
+        /* Diffuserbuffers mogen uitklinken wanneer de intensiteit nul wordt;
+         * ze worden opnieuw gevuld bij de volgende activatie. */
     }
 
     *l += (fx_soft((wl * 10 - wr * 2) / 5) * v->mix) >> 8;

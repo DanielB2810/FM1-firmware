@@ -20,6 +20,10 @@ typedef struct {
     fx_biquad_t aa[2];
     int32_t shim_out, shim_hp, shim_amt, shim_fb, in_hp;
     int32_t shim_warm; /* uitsluitend post-pitch shimmer filtering */
+    int32_t shim_out_r, shim_warm_r; /* tweede, gedecorreleerde shimmer-uitgang */
+    /* Alleen shimmer: twee korte allpass diffusers, geen extra PLAT_POOL nodig. */
+    int16_t shim_diff_l[149], shim_diff_r[211];
+    uint16_t shim_diff_pos_l, shim_diff_pos_r;
     int32_t fb, damp, mix, mix_to;
     uint8_t on;
 } fx_reverb_t;
