@@ -15,7 +15,7 @@
 Zonder hardware:  `python3 tools/build.py czfm1 --host` (simulator) of `--web` (browser, vereist Zig).
 Simulator-test:   `czfm1/build/host/czfm1_host smoke.txt uitvoermap`   (kopieer test/smoke.txt)
 
-Lees vóór het flashen in de fm1-base README het deel over herstel. Deze firmware is nog nooit op een FM-1 gestart.
+Lees vóór het flashen in de fm1-base README het deel over herstel. v2.0.0 is in de simulator getest, nog niet op een FM-1.
 
 ## Bediening
 
@@ -52,6 +52,43 @@ SAVE opent de slotkeuze, nogmaals SAVE schrijft patch en instellingen.
 Delay en reverb staan uit bij het opstarten en na elke presetwissel. Het droge signaal blijft altijd op 100 %.
 Key follow werkt vanaf de volgende noot. Zet je vibrato-diepte aan terwijl rate 0 is, dan wordt rate 55.
 
+## v2.0.0: sequencer en 909-drums
+
+8 sporen van 16 stappen: spoor 1 = drums (BD SD CP CH OH TM), spoor 2 t/m 8 = zeven monofone CZ-101-sporen met elk een eigen preset (1-40).
+Alle v1.1.0-pagina's en knoppen werken als voorheen.
+
+| Knop | Werking |
+|---|---|
+| SEQ | sequencer openen, daarna TRACKS > DRUMS > SYNTH. Op DELAY, ENVELOPE, LINE/WAVE en DETUNE houdt SEQ zijn oude functie: eerst HOME |
+| PLAY | start/stop, overal behalve op DELAY en REVERB (daar: effect aan/uit) |
+| REC | in DRUMS/SYNTH: stap-opname aan/uit. Op TRACKS en buiten de sequencer: stop en alle noten uit |
+| SAVE | in de sequencerschermen: patroon en drumklank bewaren |
+| een synthknop (HOME, EDIT, ...) | terug naar die pagina; de sequencer speelt door |
+
+| Scherm | Toetsen | K1-K4 | ALGO / SELECT |
+|---|---|---|---|
+| TRACKS | witte 1-8: spoor mute | BPM, drum-reverbsend, spoor, level | spoor |
+| DRUMS | witte 1-16: stappen; zwarte 1-6: BD..TM mute | zie hieronder | instrument / stap |
+| SYNTH | witte 1-16: stap aan/uit | preset, noot (-, HOLD, C1-C7), level, stap | spoor / stap |
+
+K1-K4 per drum: BD tune, punch, decay, level. SD tune, tone, snappy, level. CP tone, decay, spread, level.
+CH/OH (gedeeld) tone, CH decay, OH decay, level. TM tune, decay, pitch, level (decay onder 15 = rimshot).
+
+Opnemen: in SYNTH speelt elke toets een noot in (gestopt: stap voor stap; spelend: op de dichtstbijzijnde stap).
+In DRUMS slaan de zwarte toetsen dan aan en nemen op. Toetsen die de sequencer niet gebruikt, spelen de live patch.
+
+Goed om te weten:
+
+- Sporen en live toetsenbord delen 8 stemmen. Een preset met twee lines (1+1', 1+2') kost er 2.
+  Ingedrukte live noten gaan altijd voor; daarna wijken eerst uitklinkende en dan de oudste sporen.
+- De sporen lopen door dezelfde delay en reverb als de live patch. De drums gaan alleen (met DRUM REV SEND) naar de reverb,
+  en die hoor je als REVERB aan staat. Een presetwissel zet delay en reverb uit, zoals in v1.1.0.
+- Het BPM (60-200) stuurt de tempo-delay. Zolang de sequencer speelt, verandert MIDI-clock dat tempo niet.
+- SAVE schrijft naar flash en onderbreekt het geluid heel even.
+- Op TRACKS staan CPU-belasting en gemiste blokken (X). Komt een blok boven 90 %, dan geven de sporen tijdelijk
+  stemmen op (minimaal 4); live spelen wordt niet beperkt.
+- v1.1.0-userpresets en instellingen blijven; het patroon heeft een eigen opslagplek (OBJ_SEQ, 0xDA000).
+
 ## MIDI
 
 Note on/off (velocity genegeerd), pitch bend, Program Change 1-40, clock.
@@ -75,6 +112,9 @@ die sommige librarians verwachten is er niet.
     python3 test/make_ref.py upd933.cpp test/ref.h
     gcc -std=c99 -O2 -c app/dsp/upd933.c -o upd933.o
     g++ -std=c++20 -O2 test/compare.cpp upd933.o -o compare && ./compare
+
+    gcc -std=c11 -O2 -D_DEFAULT_SOURCE -Iapp test/seq_test.c app/seq_engine.c app/dsp/{upd933,cz_synth,cz_params,cz_multi,drum_909}.c -o seq && ./seq
+    czfm1/build/host/czfm1_host test/seq_ui_test.txt uitvoermap   # sequencerschermen en bediening
 
 ## Licenties
 

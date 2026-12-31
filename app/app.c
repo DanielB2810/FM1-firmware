@@ -7,6 +7,7 @@
 #include "dsp/resampler.h"
 #include "cz_bank.h"
 #include "cz_random.h"
+#include "seq_engine.h"
 
 #define RATE 44100u
 #define NUSER 8
@@ -32,6 +33,7 @@ static fx_delay_t dly;
 static fx_reverb_t rev;
 static int16_t dly_l[FX_DELAY_LEN] PLAT_POOL, dly_r[FX_DELAY_LEN] PLAT_POOL;
 static int16_t rev_mem[FX_REVERB_LEN] PLAT_POOL;
+static seq_t sq;
 
 /* ------------------------------------------------------------ hoofdlus -> audio */
 enum { EV_ON = 1, EV_OFF, EV_PATCH, EV_WAVES, EV_PANIC };
@@ -52,7 +54,7 @@ static void midi_clock(void)
     if (!clock_n) clock_t0 = samples;
     if (++clock_n > 24u) {
         uint32_t len = samples - clock_t0;
-        if (len > RATE / 5 && len < RATE * 3) { beat = (beat * 3 + len) / 4; fx_dirty = 1; }
+        if (len > RATE / 5 && len < RATE * 3 && !sq.playing) { beat = (beat * 3 + len) / 4; fx_dirty = 1; }
         clock_n = 1;
         clock_t0 = samples;
     }
@@ -88,6 +90,7 @@ static void midi_in(void)
 }
 
 static int16_t pull(void *ctx) { return cz_render((cz_synth_t *)ctx); }
+static int16_t pull_seq(void *ctx) { return seq_synth_sample((seq_t *)ctx); }
 
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 {
@@ -109,33 +112,49 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         fx_delay_set(&dly, &set.dly, RATE, beat);
         fx_reverb_set(&rev, &set.rev);
     }
+    const int busy = seq_block(&sq);            /* 0: precies het pad van v1.1.0 */
     for (i = 0; i < n; i++) {
-        int32_t l = cz_resamp_next(&rs, pull, &cz), r = l;
+        int32_t l, r, drum = 0, send = 0;
+        if (busy) {
+            seq_tick(&sq);
+            l = cz_resamp_next(&rs, pull_seq, &sq);
+            drum = drum909_sample(&sq.drum);
+            send = (drum * sq.send) >> 8;
+        } else
+            l = cz_resamp_next(&rs, pull, &cz);
+        r = l;
         samples++;
         fx_delay_run(&dly, &l, &r);
+        l += send; r += send;                   /* drums: niet door de delay, deels in de reverb */
         fx_reverb_run(&rev, &l, &r);
+        l += drum - send; r += drum - send;     /* droog blijft 100 % */
         l = (l * (int32_t)master_q12) >> 12;
         r = (r * (int32_t)master_q12) >> 12;
-        if (rev.mix || dly.mix) { l = fx_soft(l); r = fx_soft(r); }    /* droog + galm: niet hard clippen */
+        if (rev.mix || dly.mix || busy) { l = fx_soft(l); r = fx_soft(r); }    /* droog + galm: niet hard clippen */
         lr[2 * i] = clamp(l, -32768, 32767) * 256;
         lr[2 * i + 1] = clamp(r, -32768, 32767) * 256;
     }
 }
 
+void app_overload(void) { seq_overload(&sq); }
+
 static void apply_settings(void);
+static void seq_load(void);
+static const uint8_t *seq_patch(int n);
 void app_panic(void)                    /* direct stil, de geladen patch blijft */
 {
     uint8_t keep[128];
     memcpy(keep, &cz.patch, 128);
     cz_init(&cz);
     cz_set_patch(&cz, keep);
+    seq_reset(&sq);
     apply_settings();
 }
 
 /* ------------------------------------------------------------ presets en opslag */
 static struct {
     char msg[2][24];
-    uint32_t msg_until, keys, btn;
+    uint32_t msg_until, keys, btn, live;    /* live: toetsen die een live noot spelen */
     uint8_t note[NKEYS], page, line, env, step, slot, edited, redraw;
     uint8_t rolled;                 /* patch komt uit de volledige randomizer */
     uint8_t has_undo, undo_edited, undo_rolled;
@@ -195,6 +214,8 @@ static void settings_load(void)
 void app_init(void)
 {
     settings_load();
+    seq_load();
+    seq_init(&sq, &cz, seq_patch);
     cz_init(&cz);
     cz_resamp_init(&rs, RATE);
     fx_delay_init(&dly, dly_l, dly_r);
@@ -513,12 +534,16 @@ static void save(void)
     set.user_used |= (uint8_t)(1u << ui.slot);
     set.preset = (uint8_t)(32 + ui.slot);
     ui.rolled = ui.has_undo = 0;
+    sq.patch_rev++;                             /* een spoor kan dit slot gebruiken */
     if (plat_store_save(OBJ_SETTINGS, &set, sizeof set) == 0) { ui.edited = 0; app_say("SAVED", ""); }
     else app_say("SAVE", "FAILED");
 }
 
+#include "seq_ui.h"
+
 static void button(int b)
 {
+    if (seq_button(b)) return;
     switch (b) {
     case B_HOME: ui.page = P_PLAY; break;
     case B_EDIT:
@@ -563,11 +588,14 @@ static void input(void)
     for (k = 0; k < NKEYS; k++) {                       /* toets 0 = F3 (MIDI 53), geen velocity */
         const uint32_t bit = 1u << k;
         if ((keys & bit) && !(ui.keys & bit)) {
+            if (su.page && seq_key((int)k)) continue;
+            ui.live |= bit;
             const uint32_t note = (uint32_t)(53 + (int)k + 12 * set.octave);
             ui.note[k] = (uint8_t)note;
             post(EV_ON, note);
             plat_midi_send(0x09u | 0x90u << 8 | note << 16 | 64u << 24, TO_USB | TO_BLE);
-        } else if (!(keys & bit) && (ui.keys & bit)) {
+        } else if (!(keys & bit) && (ui.live & bit)) {
+            ui.live &= ~bit;
             post(EV_OFF, ui.note[k]);
             plat_midi_send(0x08u | 0x80u << 8 | (uint32_t)ui.note[k] << 16, TO_USB | TO_BLE);
         }
@@ -577,6 +605,7 @@ static void input(void)
     for (k = 0; k < NE; k++) {
         if (!(d = plat_enc((int)k))) continue;
         if (k == EN_PRESET) load_preset(set.preset + d);
+        else if (su.page) seq_encoder((int)k, d);
         else if (k == EN_ALGO) {
             if (ui.page == P_ENV) { const int x = (ui.line * 3 + ui.env + d + 60) % 6; ui.line = (uint8_t)(x / 3); ui.env = (uint8_t)(x % 3); }
             else ui.line = (uint8_t)((ui.line + d) & 1);
@@ -589,7 +618,11 @@ static void input(void)
     }
     ui.keys = keys;
     ui.btn = btn;
-    plat_leds(btn | (ui.edited ? 1u << B_SAVE : 0u), keys);
+    if (su.page)
+        plat_leds(btn | 1u << B_SEQ | (su.rec ? 1u << B_REC : 0u) | (sq.want_play ? 1u << B_PLAY : 0u)
+                  | (su.dirty ? 1u << B_SAVE : 0u), seq_key_leds(keys));
+    else
+        plat_leds(btn | (ui.edited ? 1u << B_SAVE : 0u) | (sq.want_play ? 1u << B_PLAY : 0u), keys);
 }
 
 void app_input_only(void) { input(); }
@@ -717,8 +750,15 @@ static void draw_page(void)                             /* de pagina en de vier 
     cv_blit(0, HEAD_H + GRAPH_H);
 }
 
+#include "seq_draw.h"
+
 static void draw(void)
 {
+    if (su.page) {
+        seq_draw_grid();
+        seq_draw_knobs();
+        return;
+    }
     draw_head();
     draw_graph();
     draw_page();
@@ -772,6 +812,14 @@ void app_frame(void)
     if (ui.redraw && q_r == q_w) {                      /* pas tekenen als de audio de wijziging zag */
         ui.redraw = 0;
         draw();
+        su.shown_step = sq.step;
+    } else if (su.page && sq.playing && su.shown_step != sq.step) {   /* alleen de stappen: de loopbalk */
+        su.shown_step = sq.step;
+        seq_draw_grid();
+    }
+    if (su.page == SQ_TRACKS && plat_ms() - su.meter_t >= 1000u) {      /* CPU-meter eens per seconde */
+        su.meter_t = plat_ms();
+        seq_draw_knobs();
     }
 }
 
@@ -788,6 +836,14 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "lfo")) *got = cz.lfo_out;
     else if (!strcmp(what, "edited")) *got = ui.edited;
     else if (!strcmp(what, "undo")) *got = ui.has_undo;
+    else if (!strcmp(what, "seq")) *got = su.page;
+    else if (!strcmp(what, "playing")) *got = sq.playing;
+    else if (!strcmp(what, "seqvoices")) *got = seq_voices(&sq);
+    else if (!strcmp(what, "mute")) *got = sq.d.mute;
+    else if (!strcmp(what, "dmute")) *got = sq.d.dmute;
+    else if (!strcmp(what, "bpm")) *got = sq.d.bpm;
+    else if (!strcmp(what, "busy")) *got = sq.busy;
+    else if (!strcmp(what, "bd")) *got = sq.d.drum[0];
     else return 0;
     return 1;
 }

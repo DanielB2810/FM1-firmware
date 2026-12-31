@@ -3,7 +3,8 @@ name = "CZFM1"
 id_prefix = "FM-1_73"
 usb_manufacturer = "DIY"
 usb_product = "CZ-101 FM-1"
-o2 = ["dsp/upd933.c", "dsp/cz_synth.c", "dsp/fx_engine.c", "dsp/cz_params.c"]
+o2 = ["dsp/upd933.c", "dsp/cz_synth.c", "dsp/fx_engine.c", "dsp/cz_params.c",
+      "dsp/cz_multi.c", "dsp/drum_909.c", "seq_engine.c"]
 ble = true
 ble_stack = "own"              # Bluetooth MIDI zonder JieLi-bibliotheken
 words = "words.tsv"
