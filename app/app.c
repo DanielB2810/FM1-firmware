@@ -6,6 +6,7 @@
 #include "dsp/fx_engine.h"
 #include "dsp/resampler.h"
 #include "cz_bank.h"
+#include "cz_random.h"
 
 #define RATE 44100u
 #define NUSER 8
@@ -136,6 +137,9 @@ static struct {
     char msg[2][24];
     uint32_t msg_until, keys, btn;
     uint8_t note[NKEYS], page, line, env, step, slot, edited, redraw;
+    uint8_t rolled;                 /* patch komt uit de volledige randomizer */
+    uint8_t has_undo, undo_edited, undo_rolled;
+    uint8_t undo[128];              /* patch van vóór de laatste reeks worpen */
 } ui;
 
 /* elke preset start droog: delay en reverb zet je zelf aan */
@@ -160,7 +164,7 @@ static void load_preset(int n)
     if (n < 32) send_patch(CZ_BANK[n]);
     else if (set.user_used & (1u << (n - 32))) send_patch(set.user[n - 32]);
     else send_patch(CZ_BANK[0]);
-    ui.edited = 0;
+    ui.edited = ui.rolled = ui.has_undo = 0;
     ui.redraw = 1;
 }
 
@@ -206,6 +210,7 @@ int app_sysex(const uint8_t *p, uint32_t n)
     if (!cz_syx_parse(p, n, patch)) return 0;
     send_patch(patch);
     ui.edited = 1;
+    ui.rolled = ui.has_undo = 0;
     app_say("SYSEX", "GELADEN");
     return 1;
 }
@@ -248,9 +253,18 @@ static void vib_edit(int delay, int rate, int depth)
 }
 
 /* ------------------------------------------------------------ pagina's: vier parameters elk */
-enum { P_PLAY, P_EDIT, P_TUNE, P_KEYF, P_ENV, P_LFO, P_DELAY, P_REVERB, P_GLOBAL, P_SAVE, NPAGE };
-static const char *const PAGE[NPAGE] = {"PLAY", "LINE/WAVE", "DETUNE", "KEY FOLLOW", "ENVELOPE", "VIBRATO",
-                                        "STEREO DELAY", "STEREO REVERB", "GLOBAL", "SAVE"};
+/* volgorde bij bladeren met SELECT: spelen, oscillator, vorm, modulatie, effecten, gereedschap */
+enum { P_PLAY, P_EDIT, P_TUNE, P_ENV, P_KEYF, P_LFO, P_DELAY, P_REVERB, P_RANDOM, P_GLOBAL, P_SAVE, NPAGE };
+static const char *const PAGE[NPAGE] = {"PLAY", "LINE / WAVE", "DETUNE", "ENVELOPE", "KEY FOLLOW", "VIBRATO",
+                                        "STEREO DELAY", "STEREO REVERB", "RANDOMIZE", "GLOBAL", "SAVE"};
+static const char *const GROUP[NPAGE] = {"PERFORM", "OSC", "OSC", "SHAPE", "SHAPE", "MOD",
+                                         "FX", "FX", "TOOLS", "SYSTEM", "SYSTEM"};
+/* onderste regel: welke knop doet wat op deze pagina */
+static const char *const HINT[NPAGE] = {
+    "SELECT: PAGE   ARP: RANDOM", "ALGO: LINE   EDIT: LINE   SEQ: RANDOM", "SELECT: PAGE   SEQ: RANDOM",
+    "SELECT: STEP  ALGO/ENV: TYPE  SEQ: RND", "SELECT: PAGE   SEL: DETUNE", "SELECT: PAGE",
+    "PLAY: ON/OFF  SEQ: SYNC  FX: REVERB", "PLAY: ON/OFF   FX: DELAY", "TURN A KNOB TO ROLL",
+    "SELECT: PAGE   REC: NOTES OFF", "PRESS SAVE AGAIN TO STORE"};
 typedef struct { const char *name; int value, lo, hi; const char *text; } param_t;
 static const char *const LINES[4] = {"1", "2", "1+1'", "1+2'"};
 static const char *const WAVES[9] = {"-", "1:SAW", "2:SQUARE", "3:PULSE", "4:DBL SINE", "5:SAW-PLS", "6:RESO I", "7:RESO II", "8:RESO III"};
@@ -296,7 +310,7 @@ static param_t param(int k)
             p = (param_t){"OCTAVE", o, -1, 1, 0};
         } else if (k == 1) p = (param_t){"DETUNE SEMI", detune_semi(), -47, 47, 0};
         else if (k == 2) p = (param_t){"DETUNE FINE", pt->detune_fine >> 2, 0, 63, 0};
-        else p = (param_t){"DCW KEYFOLL.", l->dcw_kf.value, 0, 9, 0};
+        else p = (param_t){"LINE", pt->pflag & 3, 0, 3, LINES[pt->pflag & 3]};   /* detune hoor je bij 1+1' en 1+2' */
         break;
     case P_KEYF: {
         static const char *const N[4] = {"L1 DCW KF", "L1 DCA KF", "L2 DCW KF", "L2 DCA KF"};
@@ -341,6 +355,11 @@ static param_t param(int k)
         else if (k == 2) p = (param_t){"PORTAMENTO", set.porta_on, 0, 1, ONOFF[set.porta_on]};
         else p = (param_t){"SOLO", set.solo, 0, 1, ONOFF[set.solo]};
         break;
+    case P_RANDOM: {
+        static const char *const N[4] = {"OSC / WAVE", "ENVELOPES", "FULL PATCH", "UNDO"};
+        p = (param_t){N[k], 0, 0, 0, k < 3 ? "ROLL" : ui.has_undo ? "READY" : "-"};
+        break;
+    }
     case P_SAVE:
         if (k == 0) p = (param_t){"USER SLOT", ui.slot + 1, 1, NUSER, 0};
         break;
@@ -348,8 +367,71 @@ static param_t param(int k)
     return p;
 }
 
+static void line_select(int v)                  /* verandert de stemverdeling: patch opnieuw laden */
+{
+    memcpy(staged, &cz.patch, 128);
+    staged[0] = (uint8_t)((staged[0] & ~3) | v);
+    post(EV_PATCH, 0);
+}
+
+/* ------------------------------------------------------------ randomizer */
+enum { R_OSC, R_ENVS, R_FULL, R_ENV };          /* R_ENV: alleen de getoonde envelope */
+static uint32_t rnd_state;
+
+/* Nooit via send_patch(): die zet delay en reverb uit. Effecten en instellingen blijven hier ongemoeid. */
+static void randomize(int what)
+{
+    cz_patch_t next;
+    memcpy(&next, &cz.patch, 128);
+    if (!ui.has_undo) {
+        memcpy(ui.undo, &next, 128);
+        ui.undo_edited = ui.edited;
+        ui.undo_rolled = ui.rolled;
+        ui.has_undo = 1;
+    }
+    rnd_state ^= plat_ms() * 2654435761u;
+    if (what == R_OSC) {
+        rnd_osc(&next, &rnd_state);
+        app_say("RANDOM", "OSC/WAVE");
+    } else if (what == R_ENVS) {
+        rnd_all_envs(&next, &rnd_state);
+        app_say("RANDOM", "ENVELOPES");
+    } else if (what == R_FULL) {
+        rnd_full(&next, &rnd_state);
+        cz.vib_on = 1;
+        ui.rolled = 1;
+        app_say("RANDOM", "PATCH");
+    } else {
+        char name[8] = {0};
+        cat(name, ENVN[ui.env]); cat(name, " "); cat(name, num(ui.line + 1));
+        rnd_one_env(&next, ui.line, ui.env, &rnd_state);
+        app_say("RANDOM", name);
+    }
+    memcpy(staged, &next, 128);
+    post(EV_PATCH, 0);
+    ui.step = 0;
+    ui.edited = 1;
+    ui.redraw = 1;
+}
+
+static void undo_random(void)
+{
+    if (!ui.has_undo) return;
+    memcpy(staged, ui.undo, 128);
+    post(EV_PATCH, 0);
+    ui.edited = ui.undo_edited;
+    ui.rolled = ui.undo_rolled;
+    ui.has_undo = 0;
+    app_say("UNDO", "");
+}
+
 static void change(int k, int delta)
 {
+    if (ui.page == P_RANDOM) {                  /* elke draaistap is een nieuwe worp */
+        if (k == 3) undo_random();
+        else randomize(k == 0 ? R_OSC : k == 1 ? R_ENVS : R_FULL);
+        return;
+    }
     const param_t p = param(k);
     cz_patch_t *pt = &cz.patch;
     cz_line_t *l = &pt->line[ui.line];
@@ -366,11 +448,8 @@ static void change(int k, int delta)
         break;
     case P_EDIT:
         patch_edit = 1;
-        if (k == 0) {                                   /* line-keuze verandert de stemverdeling */
-            memcpy(staged, pt, 128);
-            staged[0] = (uint8_t)((staged[0] & ~3) | v);
-            post(EV_PATCH, 0);
-        } else {
+        if (k == 0) line_select(v);
+        else {
             if (k == 3) pt->line[0].wave[1] = (uint8_t)((pt->line[0].wave[1] & ~0x38) | (v == 1 ? 0x20 : v == 2 ? 0x18 : 0));
             else cz_wave_set(l, k == 1 ? v : cz_wave_get(l, 0), k == 2 ? v : cz_wave_get(l, 1));
             post(EV_WAVES, 0);
@@ -381,7 +460,7 @@ static void change(int k, int delta)
         if (k == 0) pt->pflag = (uint8_t)((pt->pflag & 3) | (v > 0 ? 4 : v < 0 ? 8 : 0));
         else if (k == 1) { pt->detune_negative = v < 0; pt->detune_semi = (uint8_t)(v < 0 ? -v : v); }
         else if (k == 2) pt->detune_fine = (uint8_t)(v << 2);
-        else cz_kf_set(&l->dcw_kf, CZ_DCW, v);
+        else line_select(v);
         break;
     case P_KEYF:                                        /* werkt vanaf de volgende noot */
         patch_edit = 1;
@@ -423,7 +502,7 @@ static void change(int k, int delta)
         ui.slot = (uint8_t)(v - 1);
         break;
     }
-    if (patch_edit) ui.edited = 1;
+    if (patch_edit) { ui.edited = 1; ui.has_undo = 0; }    /* handwerk: een volgende worp bewaart dit eerst */
     else apply_settings();
     ui.redraw = 1;
 }
@@ -433,6 +512,7 @@ static void save(void)
     memcpy(set.user[ui.slot], &cz.patch, 128);
     set.user_used |= (uint8_t)(1u << ui.slot);
     set.preset = (uint8_t)(32 + ui.slot);
+    ui.rolled = ui.has_undo = 0;
     if (plat_store_save(OBJ_SETTINGS, &set, sizeof set) == 0) { ui.edited = 0; app_say("SAVED", ""); }
     else app_say("SAVE", "FAILED");
 }
@@ -441,9 +521,16 @@ static void button(int b)
 {
     switch (b) {
     case B_HOME: ui.page = P_PLAY; break;
-    case B_EDIT: ui.page = P_EDIT; break;
+    case B_EDIT:
+        if (ui.page == P_EDIT) ui.line ^= 1;            /* nogmaals: andere line */
+        else ui.page = P_EDIT;
+        break;
     case B_SEL: ui.page = ui.page == P_TUNE ? P_KEYF : P_TUNE; break;
-    case B_ENV: ui.page = P_ENV; break;
+    case B_ENV:
+        if (ui.page == P_ENV) ui.env = (uint8_t)((ui.env + 1) % 3);   /* nogmaals: DCA > DCW > DCO */
+        else ui.page = P_ENV;
+        break;
+    case B_ARP: ui.page = P_RANDOM; break;
     case B_LFO: ui.page = P_LFO; break;
     case B_FX: ui.page = ui.page == P_DELAY ? P_REVERB : P_DELAY; break;
     case B_GLO: ui.page = P_GLOBAL; break;
@@ -456,8 +543,10 @@ static void button(int b)
         else if (ui.page == P_REVERB) { set.rev.on = !set.rev.on; if (set.rev.on && !set.rev.mix) set.rev.mix = 30; }
         fx_dirty = 1;
         break;
-    case B_SEQ:                                         /* delay: vrij of MIDI-clock */
+    case B_SEQ:                                         /* delay: vrij of MIDI-clock; elders: dobbelen */
         if (ui.page == P_DELAY) { set.dly.sync = (uint8_t)((set.dly.sync + 1) % 5); fx_dirty = 1; }
+        else if (ui.page == P_ENV) randomize(R_ENV);
+        else if (ui.page == P_EDIT || ui.page == P_TUNE) randomize(R_OSC);
         break;
     case B_REC: post(EV_PANIC, 0); break;
     case B_OCTDN: if (set.octave > -2) set.octave--; app_say("OCTAVE", num(set.octave)); break;
@@ -510,65 +599,129 @@ void app_input_only(void) { input(); }
 #define LCD_INK RGB(24, 40, 24)
 #define LCD_FAINT RGB(120, 160, 100)
 
-static void draw(void)
+/* scherm 240x240: kop 0..47, envelope 48..125, pagina 126..239 */
+#define HEAD_H 48
+#define GRAPH_H 78
+#define PAGE_H (240 - HEAD_H - GRAPH_H)
+#define ENV_BASE 75                     /* nullijn van de envelope */
+#define ENV_AMP 54                      /* hoogte bij niveau 99 */
+
+static void text_right(int xr, int y, const felucca_font_t *f, const char *s, uint16_t c)
+{
+    cv_text(xr - text_w(f, s), y, f, s, c);
+}
+
+static void thick_line(int x0, int y0, int x1, int y1, uint16_t c)
+{
+    cv_line(x0, y0, x1, y1, c);
+    cv_line(x0 + 1, y0, x1 + 1, y1, c);
+    cv_line(x0, y0 + 1, x1, y1 + 1, c);
+}
+
+static void draw_head(void)                             /* het "CZ-LCD": preset en golfvormen */
 {
     const cz_patch_t *pt = &cz.patch;
-    const cz_env_t *e = &pt->line[ui.line].env[ui.env];
+    const char *name = ui.rolled ? "RANDOM" : set.preset < 32 ? CZ_NAME[set.preset] : "USER";
     char t[48];
-    int i, x, y, end = e->end & 7;
+    int x, w1, w2;
 
-    cv_begin(240, 62, LCD_BG);                          /* het "CZ-LCD": preset en golfvormen */
+    cv_begin(240, HEAD_H, LCD_BG);
     t[0] = 0;
     if (set.preset < 32) {
-        const char bank[2] = {(char)('A' + set.preset / 8), 0};
-        cat(t, bank); cat(t, "-"); cat(t, num(set.preset % 8 + 1));
+        const char bank[3] = {(char)('A' + set.preset / 8), '-', 0};
+        cat(t, bank); cat(t, num(set.preset % 8 + 1));
     } else { cat(t, "U-"); cat(t, num(set.preset - 31)); }
-    if (ui.edited) cat(t, " *");
-    cv_text(8, 4, &FONT_B, t, LCD_INK);
-    cv_text(70, 4, &FONT_B, set.preset < 32 ? CZ_NAME[set.preset] : "USER", LCD_INK);
-    t[0] = 0; cat(t, "LINE "); cat(t, LINES[pt->pflag & 3]);
-    cv_text(8, 26, &FONT_XS, t, LCD_INK);
-    for (i = 0; i < 2; i++) {
-        const int w1 = cz_wave_get(&pt->line[i], 0), w2 = cz_wave_get(&pt->line[i], 1);
-        t[0] = 0; cat(t, i ? "L2 " : "L1 "); cat(t, WAVES[w1]);
-        if (w2) { cat(t, " + "); cat(t, WAVES[w2]); }
-        cv_text(80, 26 + i * 16, &FONT_XS, t, LCD_INK);
-    }
+    if (ui.edited) cat(t, "*");
+    x = cv_text(6, 2, &FONT_M, t, LCD_INK) + 10;
+    if (x + text_w(&FONT_M, name) <= 238) cv_text(x, 2, &FONT_M, name, LCD_INK);
+    else cv_text(x, 7, &FONT_B, name, LCD_INK);         /* lange naam: kleiner in plaats van afgekapt */
+
+    cv_text(6, 29, &FONT_B, LINES[pt->pflag & 3], LCD_INK);
+    w1 = cz_wave_get(&pt->line[ui.line], 0);
+    w2 = cz_wave_get(&pt->line[ui.line], 1);
+    t[0] = 0; cat(t, ui.line ? "L2: " : "L1: "); cat(t, WAVES[w1] + 2);    /* + 2: zonder "n:" */
+    if (w2) { cat(t, " + "); cat(t, WAVES[w2] + 2); }
+    text_right(236, 29, &FONT_B, t, LCD_INK);
+
     if (ui.msg_until > plat_ms()) {
-        cv_rect(0, 0, 240, 22, LCD_INK);
-        cv_text(8, 4, &FONT_B, ui.msg[0], LCD_BG);
-        cv_text(120, 4, &FONT_B, ui.msg[1], LCD_BG);
+        cv_rect(0, 0, 240, 28, LCD_INK);
+        x = cv_text(6, 2, &FONT_M, ui.msg[0], LCD_BG);
+        cv_text(x + 12, 2, &FONT_M, ui.msg[1], LCD_BG);
     }
     cv_blit(0, 0);
+}
 
-    cv_begin(240, 92, C_BLACK);                         /* 8-staps envelope: breedte volgt uit rate */
-    t[0] = 0; cat(t, ENVN[ui.env]); cat(t, num(ui.line + 1)); cat(t, " STEP "); cat(t, num(ui.step + 1));
-    cv_text(6, 2, &FONT_XS, t, C_GRAY);
-    for (x = 6, y = 86, i = 0; i <= end; i++) {
-        const int rate = cz_rate_value(ui.env, e->step[i].rate);
+static void draw_graph(void)                            /* 8-staps envelope: breedte volgt uit rate */
+{
+    const cz_env_t *e = &cz.patch.line[ui.line].env[ui.env];
+    const int end = e->end & 7;
+    char t[24];
+    int i, x, y, total = 0, at = 0;
+
+    cv_begin(240, GRAPH_H, C_BLACK);
+    cv_text(6, 1, &FONT_B, ui.line ? "L2" : "L1", C_WHITE);
+    for (i = 0; i < 3; i++) {
+        const int tx = 30 + i * 40;
+        if (i == ui.env) cv_rect(tx, 0, 36, 18, C_HI);
+        cv_text(tx + (36 - text_w(&FONT_B, ENVN[i])) / 2, 1, &FONT_B, ENVN[i], i == ui.env ? C_BLACK : C_GRAY);
+    }
+    t[0] = 0; cat(t, "STEP "); cat(t, num(ui.step + 1)); cat(t, "/"); cat(t, num(end + 1));
+    text_right(236, 1, &FONT_B, t, C_WHITE);
+
+    cv_rect(0, ENV_BASE + 2, 240, 1, C_LINE);
+    for (i = 0; i <= end; i++)                          /* korte envelopes uitrekken over de breedte */
+        total += 8 + (99 - cz_rate_value(ui.env, e->step[i].rate)) * 20 / 99;
+    if (total < 114) total = 114;                       /* hooguit 2x */
+    for (x = 4, y = ENV_BASE, i = 0; i <= end; i++) {
         const int lv = i == end ? 0 : cz_level_value(ui.env, e->step[i].level);
-        const int w = 4 + (99 - rate) * 24 / 99, nx = x + w, ny = 86 - lv * 68 / 99;
-        cv_line(x, y, nx, ny, C_HI);
-        cv_rect(nx - 1, ny - 1, 3, 3, i == ui.step && ui.page == P_ENV ? C_WHITE : C_HI);
-        if (e->step[i].level & 0x80) cv_text(nx - 3, ny < 36 ? ny + 3 : ny - 16, &FONT_XS, "S", C_WHITE);   /* niet over de titel */
+        const int ny = ENV_BASE - lv * ENV_AMP / 99, sel = i == ui.step && ui.page == P_ENV;
+        int nx;
+        at += 8 + (99 - cz_rate_value(ui.env, e->step[i].rate)) * 20 / 99;
+        nx = 4 + at * 228 / total;
+        if (sel) {                                      /* stippellijn en groot blokje: hier draai je aan */
+            int gy;
+            for (gy = 20; gy < ENV_BASE; gy += 5) cv_rect(nx, gy, 1, 2, C_GRAY);
+        }
+        thick_line(x, y, nx, ny, sel ? C_WHITE : C_HI);
+        if (e->step[i].level & 0x80)                    /* sustain-stap, niet over de tabs */
+            cv_text(nx - 3, ny >= 38 ? ny - 19 : ny + 6, &FONT_B, "S", C_WHITE);
+        if (sel) { cv_rect(nx - 4, ny - 4, 9, 9, C_WHITE); cv_rect(nx - 2, ny - 2, 5, 5, C_HI); }
+        else cv_rect(nx - 2, ny - 2, 5, 5, C_HI);
         x = nx; y = ny;
     }
-    cv_blit(0, 64);
+    cv_blit(0, HEAD_H);
+}
 
-    cv_begin(240, 80, C_BLACK);                         /* de pagina en de vier knoppen */
-    cv_rect(0, 0, 240, 1, C_LINE);
-    cv_text(6, 4, &FONT_XS, PAGE[ui.page], C_WHITE);
-    if (ui.page == P_DELAY) cv_text(150, 4, &FONT_XS, set.dly.on ? "ON  SEQ=SYNC" : "OFF SEQ=SYNC", C_GRAY);
-    if (ui.page == P_REVERB) cv_text(150, 4, &FONT_XS, set.rev.on ? "ON  PLAY=OFF" : "OFF PLAY=ON", C_GRAY);
-    if (ui.page == P_SAVE) cv_text(150, 4, &FONT_XS, "SAVE = OK", C_GRAY);
-    for (i = 0; i < 4; i++) {
+static void draw_page(void)                             /* de pagina en de vier knoppen */
+{
+    const char *status = GROUP[ui.page];
+    int i;
+
+    cv_begin(240, PAGE_H, C_BLACK);
+    cv_rect(0, 0, 240, 2, C_LINE);
+    cv_text(6, 3, &FONT_B, PAGE[ui.page], C_WHITE);
+    if (ui.page == P_DELAY) status = set.dly.on ? "FX: ON" : "FX: OFF";
+    if (ui.page == P_REVERB) status = set.rev.on ? "FX: ON" : "FX: OFF";
+    text_right(236, 3, &FONT_B, status, C_GRAY);
+    for (i = 0; i < 4; i++) {                           /* 2x2, genummerd als de encoders K1..K4 */
         const param_t p = param(i);
-        const int cx = 6 + (i % 2) * 118, cy = 22 + (i / 2) * 29;
+        const int cx = 3 + (i % 2) * 120, cy = 22 + (i / 2) * 38;
+        const char digit[2] = {(char)('1' + i), 0};
         if (!p.name[0]) continue;
-        cv_text(cx, cy, &FONT_XS, p.name, C_GRAY);
-        cv_text(cx, cy + 13, &FONT_XS, p.text ? p.text : num(p.value), C_HI);
+        cv_rect(cx, cy + 2, 11, 13, C_LINE);
+        cv_text(cx + 3, cy + 1, &FONT_XS, digit, C_WHITE);
+        cv_text(cx + 15, cy, &FONT_B, p.name, C_GRAY);
+        cv_text(cx + 2, cy + 14, &FONT_M, p.text ? p.text : num(p.value), C_HI);
     }
-    cv_blit(0, 158);
+    cv_text((240 - text_w(&FONT_XS, HINT[ui.page])) / 2, PAGE_H - 15, &FONT_XS, HINT[ui.page], C_GRAY);
+    cv_blit(0, HEAD_H + GRAPH_H);
+}
+
+static void draw(void)
+{
+    draw_head();
+    draw_graph();
+    draw_page();
 }
 
 #define SPLASH_MS 2000u
@@ -633,6 +786,8 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "dlymix")) *got = set.dly.mix;
     else if (!strcmp(what, "revon")) *got = set.rev.on;
     else if (!strcmp(what, "lfo")) *got = cz.lfo_out;
+    else if (!strcmp(what, "edited")) *got = ui.edited;
+    else if (!strcmp(what, "undo")) *got = ui.has_undo;
     else return 0;
     return 1;
 }

@@ -21,24 +21,35 @@ Lees vóór het flashen in de fm1-base README het deel over herstel. Deze firmwa
 
 PRESET: 1-32 fabriek, 33-40 eigen slots. MASTER: volume. OCT-/OCT+: octaaf. REC: alle noten uit.
 SELECT: pagina bladeren (op ENVELOPE: stap). ALGO: line 1/2 (op ENVELOPE: DCA/DCW/DCO per line).
+Onderaan elke pagina staat welke knop wat doet; de vakjes 1-4 zijn K1-K4.
 
 | Knop | Pagina | K1 | K2 | K3 | K4 |
 |---|---|---|---|---|---|
 | HOME | Play | timbre | vibrato-diepte | delay-mix | reverb-mix |
-| EDIT | Line/wave | line select | wave A | wave B | ring/noise |
-| SEL | Detune | octaaf | halve tonen | fine | DCW key follow |
+| EDIT (nogmaals: line 1/2) | Line/wave | line select | wave A | wave B | ring/noise |
+| SEL | Detune | octaaf | halve tonen | fine | line select |
+| ENV (nogmaals: DCA/DCW/DCO) | Envelope | rate | level | sustain | end |
 | SEL nogmaals | Key follow | L1 DCW | L1 DCA | L2 DCW | L2 DCA |
-| ENV | Envelope | rate | level | sustain | end |
 | LFO | Vibrato | vorm | delay | rate | depth |
 | FX | Delay | tijd of verdeling | feedback | damping | mix |
-| FX nogmaals | Reverb (hall) | size | damping | mix | shimmer |
+| FX nogmaals | Reverb (hall) | size | damping | mix | |
+| ARP | Randomize | osc/wave | alle envelopes | hele patch | undo |
 | GLO | Global | bend range | porta-tijd | portamento | solo |
 | SAVE | Opslaan | slot | | | |
 
 Op de effectpagina's: PLAY = effect aan/uit, SEQ (delay) = vrij / 1/4 / 1/8. / 1/8 / 1/16 op MIDI-clock.
 SAVE opent de slotkeuze, nogmaals SAVE schrijft patch en instellingen.
 
-Delay, reverb en shimmer staan uit bij het opstarten en na elke presetwissel. Het droge signaal blijft altijd op 100 %.
+### Randomizer
+
+- ARP opent RANDOMIZE; elke draaistap aan K1-K3 is een nieuwe worp.
+- SEQ op LINE/WAVE of DETUNE: nieuwe oscillators (line, wave A/B, detune, ring/noise).
+- SEQ op ENVELOPE: alleen de getoonde envelope van de getoonde line.
+- Undo (K4) gaat terug naar de patch van vóór de laatste reeks worpen. Na een handmatige patchwijziging,
+  presetwissel of SAVE begint een nieuwe reeks.
+- Een worp breekt klinkende noten af. Delay, reverb, timbre en global blijven staan.
+
+Delay en reverb staan uit bij het opstarten en na elke presetwissel. Het droge signaal blijft altijd op 100 %.
 Key follow werkt vanaf de volgende noot. Zet je vibrato-diepte aan terwijl rate 0 is, dan wordt rate 55.
 
 ## MIDI
@@ -57,6 +68,8 @@ die sommige librarians verwachten is er niet.
 
 ## Tests
 
+    gcc -std=c11 -O2 -Iapp test/random_test.c app/dsp/{upd933,cz_synth,cz_params}.c -o rnd && ./rnd
+    czfm1/build/host/czfm1_host test/ui_test.txt uitvoermap    # schermen en bediening, in de simulator
     gcc -std=c11 -O1 -fsanitize=address,undefined test/engine_test.c app/dsp/{upd933,cz_synth,cz_params,fx_engine}.c -lm -o engine && ./engine
     gcc -std=c11 -O2 test/fx_test.c app/dsp/fx_engine.c -lm -o fx && ./fx
     python3 test/make_ref.py upd933.cpp test/ref.h

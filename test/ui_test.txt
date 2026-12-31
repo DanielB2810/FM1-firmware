@@ -1,0 +1,70 @@
+wait 2600
+shot play.png
+expect edited 0
+turn K3 30
+turn K4 40
+wait 100
+tap ARP
+wait 1300
+shot random.png
+expect dlymix 30
+expect revon 1
+turn K1 1
+wait 100
+expect edited 1
+expect undo 1
+turn K2 1
+wait 100
+turn K3 1
+wait 100
+shot rolled.png
+midi 90 3C 40
+wait 300
+expect voices >0
+midi 80 3C 00
+expect dlymix 30
+expect revon 1
+turn K4 1
+wait 1400
+expect edited 0
+expect undo 0
+tap ENV
+turn SELECT 1
+wait 100
+shot env.png
+tap SEQ
+wait 100
+shot env_rnd.png
+tap ENV
+wait 1300
+shot dcw.png
+tap EDIT
+tap SEQ
+wait 1300
+shot wave.png
+tap SEL
+wait 100
+shot detune.png
+tap SEL
+wait 100
+shot keyf.png
+tap LFO
+wait 100
+shot lfo.png
+tap FX
+wait 100
+shot delay.png
+tap FX
+wait 100
+shot reverb.png
+tap GLO
+wait 100
+shot global.png
+tap SAVE
+wait 100
+shot savepg.png
+tap SAVE
+wait 1500
+expect edited 0
+expect preset 32
+expect dlymix 30
