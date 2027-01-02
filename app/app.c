@@ -21,8 +21,11 @@ typedef struct {
     fx_reverb_par_t rev;
     uint8_t user[NUSER][128];
     uint8_t gereserveerd;           /* was shimmer; houdt de grootte van opgeslagen instellingen gelijk */
+    fx_chorus_par_t cho;            /* nieuw in v2.2, achteraan: oudere bestanden blijven leesbaar */
 } settings_t;
 _Static_assert(__builtin_offsetof(settings_t, user) == 22, "indeling van opgeslagen slots");
+#define SET_SIZE_V21 1048           /* grootte van de instellingen t/m v2.1.2 */
+_Static_assert(__builtin_offsetof(settings_t, cho) == SET_SIZE_V21 - 1, "chorus staat achter het oude blok");
 _Static_assert(sizeof(settings_t) <= PLAT_STORE_MAX, "instellingen passen in een object");
 
 static settings_t set;
@@ -33,6 +36,9 @@ static fx_delay_t dly;
 static fx_reverb_t rev;
 static int16_t dly_l[FX_DELAY_LEN] PLAT_POOL, dly_r[FX_DELAY_LEN] PLAT_POOL;
 static int16_t rev_mem[FX_REVERB_LEN] PLAT_POOL;
+static int16_t cho_l[FX_CHORUS_LEN] PLAT_POOL, cho_r[FX_CHORUS_LEN] PLAT_POOL;
+static fx_chorus_t cho;
+static fx_chorus_par_t cho_stored;              /* zoals in flash, om alleen bij verschil te schrijven */
 static seq_t sq;
 
 /* ------------------------------------------------------------ hoofdlus -> audio */
@@ -146,6 +152,7 @@ static void fx_update(void)
         if (r) { rp.on = 1; rp.mix = 100; }
         fx_delay_set(&dly, &dp, RATE, beat);
         fx_reverb_set(&rev, &rp);
+        fx_chorus_set(&cho, &set.cho);
     }
 }
 
@@ -190,7 +197,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         if (busy) {
             seq_tick(&sq);
             resample(1, f);
-            drum = (drum909_sample(&sq.drum) * sq.dgain) >> 7;
+            drum = (drum_sample(&sq.drum) * sq.dgain) >> 7;
             f[1] += (drum * sq.dsend[0]) >> 7;
             f[2] += (drum * sq.rsend[0]) >> 7;
             if (sq.click_env) click = seq_click(&sq);
@@ -204,11 +211,14 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         ir = f[2] + ((dr * live_r) >> 7);
         l = il; r = ir;
         fx_reverb_run(&rev, &l, &r);
-        l += f[0] + dl + drum - il + click;     /* droog blijft 100 %; metronoom buiten de effecten */
-        r += f[0] + dr + drum - ir + click;
+        l += f[0] + dl + drum - il;             /* droog blijft 100 % */
+        r += f[0] + dr + drum - ir;
+        fx_chorus_run(&cho, &l, &r);            /* over de hele mix */
+        l += click;                             /* metronoom buiten de effecten */
+        r += click;
         l = (l * (int32_t)master_q12) >> 12;
         r = (r * (int32_t)master_q12) >> 12;
-        if (rev.mix || dly.mix || busy) { l = fx_soft(l); r = fx_soft(r); }    /* droog + galm: niet hard clippen */
+        if (rev.mix || dly.mix || cho.mix || busy) { l = fx_soft(l); r = fx_soft(r); }    /* droog + galm: niet hard clippen */
         lr[2 * i] = clamp(l, -32768, 32767) * 256;
         lr[2 * i + 1] = clamp(r, -32768, 32767) * 256;
     }
@@ -278,7 +288,10 @@ static void apply_settings(void)
 
 static void settings_load(void)
 {
-    if (plat_store_load(OBJ_SETTINGS, &set, sizeof set) != (int)sizeof set || set.magic != SET_MAGIC
+    static const fx_chorus_par_t CHORUS = {0, 30, 50, 70, 0};    /* uit; PLAY zet MIX op 50 */
+    const int n = plat_store_load(OBJ_SETTINGS, &set, sizeof set);
+    if (n == SET_SIZE_V21) set.cho = CHORUS;            /* van v2.1.2 of ouder: alles blijft, chorus erbij */
+    if ((n != (int)sizeof set && n != SET_SIZE_V21) || set.magic != SET_MAGIC
         || set.preset >= NPRESET || set.bend_range > 12 || set.porta_time > 99 || set.dly.sync > 4) {
         memset(&set, 0, sizeof set);
         set.magic = SET_MAGIC;
@@ -286,13 +299,18 @@ static void settings_load(void)
         set.porta_time = 30;
         set.dly = (fx_delay_par_t){0, 0, 35, 35, 30, 0};      /* mix 0: presets starten droog */
         set.rev = (fx_reverb_par_t){0, 70, 30, 0};
+        set.cho = CHORUS;
     }
+    if (set.cho.on > 1 || set.cho.rate > 99 || set.cho.depth > 99 || set.cho.tone > 99 || set.cho.mix > 100)
+        set.cho = CHORUS;
+    cho_stored = set.cho;
     fx_dry();                   /* ook na een opgeslagen "aan": droog opstarten */
 }
 
 void app_init(void)
 {
     settings_load();
+    fx_chorus_init(&cho, cho_l, cho_r);
     seq_load();
     seq_init(&sq, &cz, seq_patch);
     cz_init(&cz);
@@ -367,16 +385,16 @@ static void vib_edit(int delay, int rate, int depth)
 
 /* ------------------------------------------------------------ pagina's: vier parameters elk */
 /* volgorde bij bladeren met SELECT: spelen, oscillator, vorm, modulatie, effecten, gereedschap */
-enum { P_PLAY, P_EDIT, P_TUNE, P_ENV, P_KEYF, P_LFO, P_DELAY, P_REVERB, P_RANDOM, P_GLOBAL, P_SAVE, NPAGE };
+enum { P_PLAY, P_EDIT, P_TUNE, P_ENV, P_KEYF, P_LFO, P_DELAY, P_REVERB, P_CHORUS, P_RANDOM, P_GLOBAL, P_SAVE, NPAGE };
 static const char *const PAGE[NPAGE] = {"PLAY", "LINE / WAVE", "DETUNE", "ENVELOPE", "KEY FOLLOW", "VIBRATO",
-                                        "STEREO DELAY", "STEREO REVERB", "RANDOMIZE", "GLOBAL", "SAVE"};
+                                        "STEREO DELAY", "STEREO REVERB", "STEREO CHORUS", "RANDOMIZE", "GLOBAL", "SAVE"};
 static const char *const GROUP[NPAGE] = {"PERFORM", "OSC", "OSC", "SHAPE", "SHAPE", "MOD",
-                                         "FX", "FX", "TOOLS", "SYSTEM", "SYSTEM"};
+                                         "FX", "FX", "FX", "TOOLS", "SYSTEM", "SYSTEM"};
 /* onderste regel: welke knop doet wat op deze pagina */
 static const char *const HINT[NPAGE] = {
     "SELECT: PAGE   ARP: RANDOM", "ALGO: LINE   EDIT: LINE   SEQ: RANDOM", "SELECT: PAGE   SEQ: RANDOM",
     "SELECT: STEP  ALGO/ENV: TYPE  SEQ: RND", "SELECT: PAGE   SEL: DETUNE", "SELECT: PAGE",
-    "PLAY: ON/OFF  SEQ: SYNC  FX: REVERB", "PLAY: ON/OFF   FX: DELAY", "TURN A KNOB TO ROLL",
+    "PLAY: ON/OFF  SEQ: SYNC  FX: REVERB", "PLAY: ON/OFF  FX: CHORUS", "PLAY: ON/OFF   FX: DELAY", "TURN A KNOB TO ROLL",
     "SELECT: PAGE   REC: NOTES OFF", "PRESS SAVE AGAIN TO STORE"};
 typedef struct { const char *name; int value, lo, hi; const char *text; } param_t;
 static const char *const LINES[4] = {"1", "2", "1+1'", "1+2'"};
@@ -470,6 +488,12 @@ static param_t param(int k)
         else if (k == 1) p = (param_t){"FEEDBACK", set.dly.feedback, 0, 100, 0};
         else if (k == 2) p = (param_t){"DAMPING", set.dly.damp, 0, 100, 0};
         else p = (param_t){"MIX", set.dly.mix, 0, 100, 0};
+        break;
+    case P_CHORUS:
+        if (k == 0) p = (param_t){"RATE", set.cho.rate, 0, 99, 0};
+        else if (k == 1) p = (param_t){"DEPTH", set.cho.depth, 0, 99, 0};
+        else if (k == 2) p = (param_t){"TONE", set.cho.tone, 0, 99, 0};
+        else p = (param_t){"MIX", set.cho.mix, 0, 100, 0};
         break;
     case P_REVERB:
         if (k == 0) p = (param_t){"SIZE", set.rev.size, 0, 100, 0};
@@ -618,6 +642,12 @@ static void change(int k, int delta)
         else if (k == 2) set.dly.damp = (uint8_t)v;
         else { set.dly.mix = (uint8_t)v; set.dly.on = v != 0; }
         break;
+    case P_CHORUS:
+        if (k == 0) set.cho.rate = (uint8_t)v;
+        else if (k == 1) set.cho.depth = (uint8_t)v;
+        else if (k == 2) set.cho.tone = (uint8_t)v;
+        else { set.cho.mix = (uint8_t)v; set.cho.on = v != 0; }
+        break;
     case P_REVERB:
         if (k == 0) set.rev.size = (uint8_t)v;
         else if (k == 1) set.rev.damp = (uint8_t)v;
@@ -656,6 +686,7 @@ static void save(void)
     }
     sq.patch_rev++;                             /* een spoor kan dit slot gebruiken */
     if (plat_store_save(OBJ_SETTINGS, &set, sizeof set) == 0) {
+        cho_stored = set.cho;
         if (!ed_t) ui.edited = 0;
         app_say("SAVED", "");
     }
@@ -680,7 +711,7 @@ static void button(int b)
         break;
     case B_ARP: ui.page = P_RANDOM; break;
     case B_LFO: ui.page = P_LFO; break;
-    case B_FX: ui.page = ui.page == P_DELAY ? P_REVERB : P_DELAY; break;
+    case B_FX: ui.page = ui.page == P_DELAY ? P_REVERB : ui.page == P_REVERB ? P_CHORUS : P_DELAY; break;
     case B_GLO: ui.page = P_GLOBAL; break;
     case B_SAVE:
         if (ui.page == P_SAVE) save();
@@ -693,6 +724,7 @@ static void button(int b)
     case B_PLAY:                                        /* effect aan/uit op de effectpagina's */
         if (ui.page == P_DELAY) { set.dly.on = !set.dly.on; if (set.dly.on && !set.dly.mix) set.dly.mix = 30; }
         else if (ui.page == P_REVERB) { set.rev.on = !set.rev.on; if (set.rev.on && !set.rev.mix) set.rev.mix = 30; }
+        else if (ui.page == P_CHORUS) { set.cho.on = !set.cho.on; if (set.cho.on && !set.cho.mix) set.cho.mix = 50; }
         fx_dirty = 1;
         break;
     case B_SEQ:                                         /* delay: vrij of MIDI-clock; elders: dobbelen */
@@ -870,7 +902,8 @@ static void draw_page(void)                             /* de pagina en de vier 
     for (i = 0; i < SEQ_TRACKS; i++) sends |= ui.page == P_DELAY ? sq.d.dly[i] : sq.d.rev[i];
     if (ui.page == P_DELAY) status = set.dly.on ? "FX: ON" : sends ? "FX: TRACKS" : "FX: OFF";
     if (ui.page == P_REVERB) status = set.rev.on ? "FX: ON" : sends ? "FX: TRACKS" : "FX: OFF";
-    if (ed_t && ui.page != P_DELAY && ui.page != P_REVERB && ui.page != P_GLOBAL) {
+    if (ui.page == P_CHORUS) status = set.cho.on ? "FX: ON" : "FX: OFF";
+    if (ed_t && ui.page != P_DELAY && ui.page != P_REVERB && ui.page != P_CHORUS && ui.page != P_GLOBAL) {
         cat(tr, num(ed_t + 1));
         status = tr;
         text_right(236, 3, &FONT_B, status, C_HI);
@@ -977,6 +1010,8 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "bend")) *got = cz.bend;
     else if (!strcmp(what, "dlymix")) *got = set.dly.mix;
     else if (!strcmp(what, "revon")) *got = set.rev.on;
+    else if (!strcmp(what, "choon")) *got = set.cho.on;
+    else if (!strcmp(what, "chomix")) *got = set.cho.mix;
     else if (!strcmp(what, "lfo")) *got = cz.lfo_out;
     else if (!strcmp(what, "edited")) *got = ui.edited;
     else if (!strcmp(what, "undo")) *got = ui.has_undo;

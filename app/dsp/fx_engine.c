@@ -270,3 +270,62 @@ void fx_reverb_run(fx_reverb_t *v, int32_t *l, int32_t *r)
     *l += to_audio(&v->rnd, (int32_t)(((int64_t)outl * v->mix) >> 8));
     *r += to_audio(&v->rnd, (int32_t)(((int64_t)outr * v->mix) >> 8));
 }
+
+/* ------------------------------------------------------------ stereo chorus */
+#define CHORUS_BASE_Q8 (353 << 8)       /* 8 ms; de LFO zwaait hier tot +-4 ms omheen */
+
+static void chorus_clear(fx_chorus_t *c)
+{
+    memset(c->l, 0, FX_CHORUS_LEN * 2);
+    memset(c->r, 0, FX_CHORUS_LEN * 2);
+    c->lp_l = c->lp_r = 0;
+}
+
+void fx_chorus_init(fx_chorus_t *c, int16_t *left, int16_t *right)
+{
+    memset(c, 0, sizeof *c);
+    c->l = left; c->r = right;
+    chorus_clear(c);
+}
+
+void fx_chorus_set(fx_chorus_t *c, const fx_chorus_par_t *p)
+{
+    const int32_t to = p->on ? p->mix * 256 / 100 : 0;
+    c->inc = 9739u + (uint32_t)p->rate * p->rate * 59u;     /* ~0,1 .. 6 Hz */
+    c->depth_to = p->depth * 450;
+    c->coef = 48 + p->tone * 208 / 99;                      /* donker (~1,5 kHz) .. open */
+    if (!c->mix && !c->mix_to && to) { chorus_clear(c); c->depth = c->depth_to; }   /* geen oude klank */
+    c->mix_to = to;
+}
+
+/* y = vertraagd signaal, lineair tussen twee samples; de lijn bewaart halve waarden (6 dB ruimte) */
+FX_HOT int32_t chorus_tap(const int16_t *b, uint32_t w, int32_t delay_q8)
+{
+    const uint32_t i = w - (uint32_t)(delay_q8 >> 8);
+    const int32_t f = delay_q8 & 255;
+    const int32_t a = b[i & (FX_CHORUS_LEN - 1)], d = b[(i - 1) & (FX_CHORUS_LEN - 1)];
+    return (a * (256 - f) + d * f) >> 7;
+}
+
+void fx_chorus_run(fx_chorus_t *c, int32_t *l, int32_t *r)
+{
+    uint32_t w, p;
+    int32_t sweep, m, wl, wr;
+    if (!c->mix && !c->mix_to) return;
+    ramp(&c->mix, c->mix_to);
+    if (c->depth < c->depth_to) c->depth += c->depth_to - c->depth > 4 ? 4 : c->depth_to - c->depth;
+    else c->depth -= c->depth - c->depth_to > 4 ? 4 : c->depth - c->depth_to;
+    w = c->w++ & (FX_CHORUS_LEN - 1);
+    c->l[w] = (int16_t)sat16(*l >> 1);
+    c->r[w] = (int16_t)sat16(*r >> 1);
+    c->phase += c->inc;
+    p = c->phase >> 16;
+    sweep = (int32_t)(p < 32768u ? p : 65535u - p) - 16384;        /* driehoek, +-16384 */
+    m = (c->depth * sweep) >> 14;
+    wl = chorus_tap(c->l, w, CHORUS_BASE_Q8 + m);
+    wr = chorus_tap(c->r, w, CHORUS_BASE_Q8 - m);                  /* tegenfase: breed */
+    c->lp_l += ((wl * 16 - c->lp_l) * c->coef) >> 8;
+    c->lp_r += ((wr * 16 - c->lp_r) * c->coef) >> 8;
+    *l += (((c->lp_l >> 4) - *l) * c->mix) >> 8;
+    *r += (((c->lp_r >> 4) - *r) * c->mix) >> 8;
+}

@@ -1,0 +1,50 @@
+# FX cycelt DELAY > REVERB > CHORUS; PLAY schakelt; K1-K4
+wait 2600
+tap FX
+wait 200
+tap FX
+wait 200
+tap FX
+wait 200
+expect choon 0
+shot chorus_off.png
+tap PLAY
+wait 200
+expect choon 1
+expect chomix 50
+expect playing 0
+turn K1 5
+turn K2 10
+turn K3 -5
+turn K4 20
+wait 200
+expect chomix 70
+shot chorus_on.png
+tap PLAY
+wait 200
+expect choon 0
+tap PLAY
+wait 200
+# FX vanaf CHORUS weer naar DELAY: PLAY schakelt dan de delay, niet de chorus
+tap FX
+wait 100
+tap PLAY
+wait 200
+expect dlymix 30
+expect choon 1
+# sequencer en een andere preset: chorus blijft aan
+tap HOME
+wait 100
+turn PRESET 1
+wait 200
+expect choon 1
+expect dlymix 0
+tap SEQ
+wait 100
+tap PLAY
+wait 500
+expect playing 1
+tap SAVE
+wait 1500
+tap PLAY
+wait 200

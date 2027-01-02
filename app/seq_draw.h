@@ -20,7 +20,7 @@ static void seq_cells(int x, int y, int h, uint32_t on, uint32_t hold, int muted
 
 static void seq_draw_grid(void)
 {
-    static const char *const TITLE[4] = {"", "", "909 DRUMS", "SYNTH"};
+    static const char *const TITLE[4] = {"", "", "DRUMS", "SYNTH"};
     const seq_pat_t *pat = cur_pat();
     const int view = view_pat();
     char t[40];
@@ -50,7 +50,7 @@ static void seq_draw_grid(void)
         for (i = 0; i < SEQ_TRACKS; i++) {
             const int y = 1 + i * 13, m = (sq.d.mute >> i) & 1;
             uint32_t on = 0, hold = 0;
-            if (i == 0) for (k = 0; k < D9_NINST; k++) on |= pat->drum[k];
+            if (i == 0) for (k = 0; k < DRUM_NINST; k++) on |= pat->drum[k];
             else for (k = 0; k < SEQ_STEPS; k++) {
                 const uint8_t n = pat->note[i - 1][k];
                 if (n == SEQ_HOLD) hold |= 1u << k; else if (n) on |= 1u << k;
@@ -63,7 +63,7 @@ static void seq_draw_grid(void)
             seq_cells(50, y, 10, on, hold, m, -1);
         }
     } else if (su.page == SQ_DRUM) {
-        for (i = 0; i < D9_NINST; i++) {
+        for (i = 0; i < DRUM_NINST; i++) {
             const int y = 2 + i * 17, m = ((sq.d.dmute >> i) & 1) | (sq.d.mute & 1);
             if (i == su.inst) cv_rect(0, y - 1, 46, 16, C_LINE);
             cv_text(4, y - 1, &FONT_B, INST[i], m ? C_GRAY : C_WHITE);

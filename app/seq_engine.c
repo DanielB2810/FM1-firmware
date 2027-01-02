@@ -8,17 +8,17 @@
 void seq_defaults(seq_data_t *d)
 {
     static const uint8_t PRESET[SEQ_SYNTHS] = {7, 4, 9, 23, 12, 1, 11};
-    static const uint8_t DPAR[D9_NGROUP][4] = {
+    static const uint8_t DPAR[DRUM_NGROUP][4] = {
         {30, 55, 45, 82}, {35, 60, 55, 74}, {45, 40, 40, 70}, {55, 25, 45, 60}, {30, 45, 50, 68}};
     static const uint8_t BASS[SEQ_STEPS] = {36, 0, 36, 0, 48, 0, 36, 39, 36, 0, 36, 0, 46, 0, 43, 0};
     int i;
     memset(d, 0, sizeof *d);
     d->magic = SEQ_MAGIC;
     d->bpm = 120;
-    d->pat[0].drum[D9_BD] = 0x1111;
-    d->pat[0].drum[D9_SD] = 0x1010;
-    d->pat[0].drum[D9_CH] = 0xBBBB;
-    d->pat[0].drum[D9_OH] = 0x4444;
+    d->pat[0].drum[DRUM_BD] = 0x1111;
+    d->pat[0].drum[DRUM_SD] = 0x1010;
+    d->pat[0].drum[DRUM_CH] = 0xBBBB;
+    d->pat[0].drum[DRUM_OH] = 0x4444;
     for (i = 0; i < SEQ_SYNTHS; i++) { d->preset[i] = PRESET[i]; d->level[i + 1] = 70; }
     d->level[0] = 99;                               /* drums: 99 = onverzwakt, als v2.0.0 */
     memcpy(d->pat[0].note[0], BASS, SEQ_STEPS);
@@ -55,7 +55,7 @@ int seq_data_valid(const seq_data_t *d)
                 if (n > 127 && n != SEQ_HOLD) return 0;
             }
     }
-    for (i = 0; i < D9_NGROUP; i++)
+    for (i = 0; i < DRUM_NGROUP; i++)
         for (k = 0; k < 4; k++) if (d->dpar[i][k] > 99) return 0;
     return 1;
 }
@@ -95,7 +95,7 @@ void seq_reset(seq_t *s)
     s->mq_n = s->out_start = s->out_stop = s->out_clocks = 0;
     s->click_env = 0;
     for (t = 0; t < SEQ_SYNTHS; t++) synth_init(s, t);
-    drum909_silence(&s->drum);
+    drum_silence(&s->drum);
 }
 
 /* d moet al gevuld zijn */
@@ -105,9 +105,9 @@ void seq_init(seq_t *s, cz_synth_t *live, const uint8_t *(*patch_of)(int))
     s->live = live;
     s->patch_of = patch_of;
     s->order = 0;
-    drum909_init(&s->drum);
-    drum909_set(&s->drum, (const uint8_t (*)[4])s->d.dpar);
-    for (i = 0; i < D9_NINST; i++) s->aud_drum[i] = s->seen_drum[i] = 0;
+    drum_init(&s->drum);
+    drum_set(&s->drum, (const uint8_t (*)[4])s->d.dpar);
+    for (i = 0; i < DRUM_NINST; i++) s->aud_drum[i] = s->seen_drum[i] = 0;
     for (i = 0; i < SEQ_SYNTHS; i++) s->aud_syn[i] = s->seen_syn[i] = 0;
     s->par_rev = s->patch_rev = s->stop_rev = s->seen_par = s->seen_patch = s->seen_stop = 0;
     s->seen_bpm = 0;
@@ -247,8 +247,8 @@ static void play_step(seq_t *s)
     s->gate = 1;
     p = &s->d.pat[s->pat];
     if (!(s->d.mute & 1))
-        for (i = 0; i < D9_NINST; i++)
-            if (((p->drum[i] >> s->step) & 1) && !((s->d.dmute >> i) & 1)) drum909_trigger(&s->drum, i);
+        for (i = 0; i < DRUM_NINST; i++)
+            if (((p->drum[i] >> s->step) & 1) && !((s->d.dmute >> i) & 1)) drum_trigger(&s->drum, i);
     for (i = 0; i < SEQ_SYNTHS; i++) {
         const uint8_t n = p->note[i][s->step];
         if (n == SEQ_HOLD) continue;
@@ -405,7 +405,7 @@ int seq_block(seq_t *s)
     if (s->budget < SEQ_VOICES && ++s->calm >= 1024u) { s->budget++; s->calm = 0; }    /* ~6 s rust: stem terug */
     if (s->seen_par != s->par_rev) {
         s->seen_par = s->par_rev;
-        drum909_set(&s->drum, (const uint8_t (*)[4])s->d.dpar);
+        drum_set(&s->drum, (const uint8_t (*)[4])s->d.dpar);
     }
     if (s->seen_patch != s->patch_rev) {                /* een eigen slot is overschreven */
         s->seen_patch = s->patch_rev;
@@ -464,8 +464,8 @@ int seq_block(seq_t *s)
         transport_go(s, 0, 0);                          /* PLAY op de FM-1, maar de clock was net weg */
     if (!s->playing && s->queued >= 0) { s->pat = (uint8_t)s->queued; s->queued = -1; }
 
-    for (i = 0; i < D9_NINST; i++)
-        if (s->seen_drum[i] != s->aud_drum[i]) { s->seen_drum[i] = s->aud_drum[i]; drum909_trigger(&s->drum, i); }
+    for (i = 0; i < DRUM_NINST; i++)
+        if (s->seen_drum[i] != s->aud_drum[i]) { s->seen_drum[i] = s->aud_drum[i]; drum_trigger(&s->drum, i); }
     for (i = 0; i < SEQ_SYNTHS; i++)
         if (s->seen_syn[i] != s->aud_syn[i]) {
             s->seen_syn[i] = s->aud_syn[i];
@@ -476,7 +476,7 @@ int seq_block(seq_t *s)
     for (i = 0; i < SEQ_SYNTHS; i++)
         if (s->aud_left[i] || !cz_multi_quiet(&s->syn[i], TRACK_MASK)) s->alive |= (uint8_t)(1u << i);
     s->live_alive = !cz_multi_quiet(s->live, 0xFFu);       /* live noten beginnen altijd op een blokgrens */
-    busy = s->playing || s->alive || drum909_active(&s->drum) || s->click_env;
+    busy = s->playing || s->alive || drum_active(&s->drum) || s->click_env;
     s->busy = (uint8_t)busy;
     if (busy)                                           /* nieuwe live noten gaan voor */
         while (seq_voices(s) > s->limit) {

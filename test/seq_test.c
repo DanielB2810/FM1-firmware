@@ -1,5 +1,5 @@
 /* Sequencer, stemverdeling, drums en de stemrenderer. Bouwen:
- * gcc -std=c11 -O2 -Iapp test/seq_test.c app/seq_engine.c app/dsp/{upd933,cz_synth,cz_params,cz_multi,drum_909}.c -o seq && ./seq */
+ * gcc -std=c11 -O2 -Iapp test/seq_test.c app/seq_engine.c app/dsp/{upd933,cz_synth,cz_params,cz_multi,drum_synth}.c -o seq && ./seq */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,7 +20,7 @@ static void run(int blocks, int *peak_drum, int *peak_syn)
         int i;
         for (i = 0; i < 256; i++) {
             int s, d = 0;
-            if (busy) { seq_tick(&sq); { int32_t f_[3]; seq_synth_frame(&sq, f_); s = f_[0]; } d = drum909_sample(&sq.drum); }
+            if (busy) { seq_tick(&sq); { int32_t f_[3]; seq_synth_frame(&sq, f_); s = f_[0]; } d = drum_sample(&sq.drum); }
             else s = cz_render(&live);
             if (peak_syn && abs(s) > *peak_syn) *peak_syn = abs(s);
             if (peak_drum && abs(d) > *peak_drum) *peak_drum = abs(d);
@@ -130,13 +130,13 @@ int main(void)
 
     /* 5. mute per spoor en per drum, en niveaus */
     fresh(); memset(&sq.d.pat[0], 0, sizeof sq.d.pat[0]);
-    for (k = 0; k < D9_NINST; k++) {
+    for (k = 0; k < DRUM_NINST; k++) {
         static const char *const N[] = {"BD", "SD", "CP", "CH", "OH", "TM"};
         int pk = 0, pk2 = 0;
         sq.aud_drum[k]++; run(200, &pk, 0);
         CHECK(pk > 2000 && pk < 24000, "%s klinkt, piek %d", N[k], pk);
         run(800, 0, 0);
-        CHECK(!drum909_active(&sq.drum), "%s sterft uit", N[k]);
+        CHECK(!drum_active(&sq.drum), "%s sterft uit", N[k]);
         sq.d.pat[0].drum[k] = 0xFFFF; sq.d.dmute = (uint8_t)(1 << k); sq.want_play = 1; run(100, &pk2, 0);
         CHECK(pk2 == 0, "%s gemute: stil", N[k]);
         sq.want_play = 0; run(20, 0, 0); sq.d.pat[0].drum[k] = 0; sq.d.dmute = 0;
@@ -152,9 +152,9 @@ int main(void)
 
     /* 6. alle drumknoppen op hun uitersten: geen oversturing van de rekenkunde */
     fresh(); sq.want_play = 1; sq.d.bpm = 200;
-    for (k = 0; k < D9_NINST; k++) sq.d.pat[0].drum[k] = 0xFFFF;
+    for (k = 0; k < DRUM_NINST; k++) sq.d.pat[0].drum[k] = 0xFFFF;
     { int pk = 0; unsigned seed = 99;
-      for (i = 0; i < 400; i++) { int g, p; for (g = 0; g < D9_NGROUP; g++) for (p = 0; p < 4; p++) sq.d.dpar[g][p] = (uint8_t)(i < 4 ? (i & 1) * 99 : i == 4 ? 99 : rand_r(&seed) % 100); sq.par_rev++; run(20, &pk, 0); }
+      for (i = 0; i < 400; i++) { int g, p; for (g = 0; g < DRUM_NGROUP; g++) for (p = 0; p < 4; p++) sq.d.dpar[g][p] = (uint8_t)(i < 4 ? (i & 1) * 99 : i == 4 ? 99 : rand_r(&seed) % 100); sq.par_rev++; run(20, &pk, 0); }
       CHECK(pk < 120000, "drumsom blijft begrensd, piek %d", pk); }
 
     /* 7. opslag */
@@ -190,7 +190,7 @@ int main(void)
     /* 10. MIDI: Start, 6 clocks per stap, Stop, Continue, clock weg */
     fresh(); seq_midi(&sq, 0xFA, 0); run(1, 0, 0);
     CHECK(sq.playing && sq.ext, "FA: speelt op de externe clock");
-    run(50, 0, 0); CHECK(!drum909_active(&sq.drum), "na FA geen stap zonder clock");
+    run(50, 0, 0); CHECK(!drum_active(&sq.drum), "na FA geen stap zonder clock");
     { int i2, ok = 1; for (i2 = 0; i2 < 6 * 40; i2++) { seq_midi(&sq, 0xF8, 0); run(3, 0, 0); ok &= sq.step == (i2 / 6) % 16; }
       CHECK(ok, "stap = clock / 6"); }
     CHECK(!sq.out_clocks && !sq.out_start, "als volger niets terugsturen");

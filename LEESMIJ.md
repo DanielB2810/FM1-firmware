@@ -17,7 +17,7 @@ Engelstalige quick start: `FM1-CZ101-QuickStart.pdf`.
 Zonder hardware:  `python3 tools/build.py czfm1 --host` (simulator) of `--web` (browser, vereist Zig).
 Simulator-test:   `czfm1/build/host/czfm1_host smoke.txt uitvoermap`   (kopieer test/smoke.txt)
 
-Lees vóór het flashen in de fm1-base README het deel over herstel. v2.0.0 is in de simulator getest, nog niet op een FM-1.
+Lees vóór het flashen in de fm1-base README het deel over herstel. v2.1.2 draait op een FM-1; de chorus van v2.2.0 is alleen in de simulator getest.
 
 ## Bediening
 
@@ -35,11 +35,12 @@ Onderaan elke pagina staat welke knop wat doet; de vakjes 1-4 zijn K1-K4.
 | LFO | Vibrato | vorm | delay | rate | depth |
 | FX | Delay | tijd of verdeling | feedback | damping | mix |
 | FX nogmaals | Reverb (hall) | size | damping | mix | |
+| FX nog eens | Stereo chorus | rate | depth | tone | mix |
 | ARP | Randomize | osc/wave | alle envelopes | hele patch | undo |
 | GLO | Global | bend range | porta-tijd | portamento | solo |
 | SAVE | Opslaan | slot | | | |
 
-Op de effectpagina's: PLAY = effect aan/uit, SEQ (delay) = vrij / 1/4 / 1/8. / 1/8 / 1/16 op MIDI-clock.
+FX bladert DELAY > REVERB > CHORUS. Op de effectpagina's: PLAY = effect aan/uit, SEQ (delay) = vrij / 1/4 / 1/8. / 1/8 / 1/16 op MIDI-clock.
 SAVE opent de slotkeuze, nogmaals SAVE schrijft patch en instellingen.
 
 ### Randomizer
@@ -51,10 +52,11 @@ SAVE opent de slotkeuze, nogmaals SAVE schrijft patch en instellingen.
   presetwissel of SAVE begint een nieuwe reeks.
 - Een worp breekt klinkende noten af. Delay, reverb, timbre en global blijven staan.
 
-Delay en reverb staan uit bij het opstarten en na elke presetwissel. Het droge signaal blijft altijd op 100 %.
+Delay en reverb staan uit bij het opstarten en na elke presetwissel. Bij delay en reverb blijft het droge signaal
+op 100 %. De chorus werkt anders, zie hieronder.
 Key follow werkt vanaf de volgende noot. Zet je vibrato-diepte aan terwijl rate 0 is, dan wordt rate 55.
 
-## v2.0.0: sequencer en 909-drums
+## v2.0.0: sequencer en synthetische drums
 
 8 sporen van 16 stappen: spoor 1 = drums (BD SD CP CH OH TM), spoor 2 t/m 8 = zeven monofone CZ-101-sporen met elk een eigen preset (1-40).
 Alle v1.1.0-pagina's en knoppen werken als voorheen.
@@ -62,7 +64,7 @@ Alle v1.1.0-pagina's en knoppen werken als voorheen.
 | Knop | Werking |
 |---|---|
 | SEQ | sequencer openen, daarna TRACKS > DRUMS > SYNTH. Op DELAY, ENVELOPE, LINE/WAVE en DETUNE houdt SEQ zijn oude functie: eerst HOME |
-| PLAY | start/stop, overal behalve op DELAY en REVERB (daar: effect aan/uit voor het live geluid) |
+| PLAY | start/stop, overal behalve op DELAY, REVERB en CHORUS (daar: effect aan/uit voor het live geluid) |
 | REC | in DRUMS/SYNTH: opname aan/uit. Op TRACKS: pattern kopiëren. Buiten de sequencer: stop en alle noten uit |
 | SAVE | in de sequencerschermen: alle 8 patterns, chain, mixer, drumklank en spoorklanken bewaren |
 | OCT-/OCT+ | op TRACKS: CHAIN lager/hoger (OFF, 1-8); elders octaaf |
@@ -91,9 +93,22 @@ Goed om te weten:
   stemmen op (minimaal 4); dat vangnet beperkt het live spelen niet.
 - v1.1.0-userpresets en instellingen blijven; de patterns hebben een eigen opslagplek (OBJ_SEQ, 0xDA000).
 
-## v2.1.2
+## v2.2.0: stereo chorus
 
-Getest in de simulator, nog niet op een FM-1 en niet gebouwd met de JieLi-toolchain.
+- FX bladert nu DELAY > REVERB > CHORUS. PLAY op de chorus-pagina zet hem aan of uit (eerste keer met MIX 50).
+- K1 RATE (ongeveer 0,1-6 Hz), K2 DEPTH (tot +-4 ms rond 8 ms), K3 TONE (laag = warm en donker), K4 MIX
+  (0 = droog, 50 = klassieke chorus, 100 = alleen het bewerkte signaal, een vibrato).
+- De chorus ligt over de hele mix: live spel, synthsporen, drums, delay en reverb. De metronoom blijft erbuiten.
+- Hij is globaal: een presetwissel laat hem staan en zijn stand (ook aan/uit) blijft bewaard. Bewaren gebeurt met
+  SAVE in een sequencerscherm, of samen met een patch (SAVE, SAVE op een synthpagina).
+- De chorus telt niet mee voor de stemmengrens: die hangt alleen af van delay en reverb.
+- Uit = de chorus raakt het geluid niet aan.
+- Instellingen van v2.1.2 en ouder worden gewoon ingeladen, met de chorus uit.
+- Buffer: 2 x 1024 samples (4 KB) in PLAT_POOL. Geen float of malloc.
+- Getest in de simulator, niet op een FM-1. Extra CPU, geteld op x86: ongeveer 3 % van het totaal
+  (bij 49 % dus ongeveer 50-51 %).
+
+## v2.1.2
 
 ### Sends per spoor
 - Op TRACKS: K3 = DLY SEND, K4 = REV SEND van het gekozen spoor (OFF, 1-100 %). D en R in de lijst tonen wat aanstaat.
@@ -131,12 +146,9 @@ buiten delay en reverb.
   Gebruik in de DAW één richting tegelijk (FM-1 als master of als volger).
 - Een clock wordt per audioblok verwerkt: tot ongeveer 6 ms speling. Uitgaande clock idem.
 
-### CPU (geschat, niet op het apparaat gemeten)
-Op x86 geteld met valgrind (instructies in app_render, 7 volle synthsporen en drums), waarbij het zwaarste geval
-van v2.0.0 op 80 % is gezet. v2.1.2 komt in de gemeten gevallen (wel of geen live FX, sends en vastgehouden
-toetsen) uit op 75-80 %; het krapst is volledig droog zonder vastgehouden toetsen: 79,5 %.
-Meet op het apparaat: TRACKS toont CPU en gemiste blokken (X). Het vangnet (sporen geven stemmen op boven 90 %)
-werkt zoals voorheen.
+### CPU
+v2.1.2 op een FM-1: ongeveer 49 % met X = 0 (gemeten door de gebruiker). Het vangnet (sporen geven stemmen op
+boven 90 %) werkt zoals voorheen.
 
 ### Opslag
 Een patroon van v2.0.0 wordt P1. Een zelf ingestelde DRUM REV SEND wordt de REV SEND van spoor 1 (de oude
@@ -166,9 +178,11 @@ die sommige librarians verwachten is er niet.
     gcc -std=c99 -O2 -c app/dsp/upd933.c -o upd933.o
     g++ -std=c++20 -O2 test/compare.cpp upd933.o -o compare && ./compare
 
-    gcc -std=c11 -O2 -D_DEFAULT_SOURCE -Iapp test/seq_test.c app/seq_engine.c app/dsp/{upd933,cz_synth,cz_params,cz_multi,drum_909}.c -o seq && ./seq
+    gcc -std=c11 -O2 -D_DEFAULT_SOURCE -Iapp test/seq_test.c app/seq_engine.c app/dsp/{upd933,cz_synth,cz_params,cz_multi,drum_synth}.c -o seq && ./seq
     czfm1/build/host/czfm1_host test/seq_ui_test.txt uitvoermap   # sequencerschermen en bediening
     czfm1/build/host/czfm1_host test/v21_ui_test.txt uitvoermap   # sends, patterns, spoor tweaken, metronoom, sync
+    gcc -std=c11 -O2 -Iapp test/chorus_test.c app/dsp/fx_engine.c -lm -o chorus && ./chorus
+    czfm1/build/host/czfm1_host test/chorus_ui_test.txt uitvoermap   # chorus-pagina
 
 ## Licenties
 

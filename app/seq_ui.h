@@ -1,12 +1,12 @@
-/* Schermen en bediening van de sequencer / 909. Onderdeel van app.c (gebruikt de functies daarvan).
+/* Schermen en bediening van de sequencer en de drums. Onderdeel van app.c (gebruikt de functies daarvan).
  * Drie pagina's: TRACKS (mute), DRUMS (spoor 1) en SYNTH (spoor 2..8). */
 #pragma once
 
 enum { SQ_OFF, SQ_TRACKS, SQ_DRUM, SQ_SYNTH };
 
-static const char *const INST[D9_NINST] = {"BD", "SD", "CP", "CH", "OH", "TM"};
-static const uint8_t INST_GROUP[D9_NINST] = {D9G_BD, D9G_SD, D9G_CP, D9G_HH, D9G_HH, D9G_TM};
-static const char *const DPAR_NAME[D9_NGROUP][4] = {
+static const char *const INST[DRUM_NINST] = {"BD", "SD", "CP", "CH", "OH", "TM"};
+static const uint8_t INST_GROUP[DRUM_NINST] = {DRUMG_BD, DRUMG_SD, DRUMG_CP, DRUMG_HH, DRUMG_HH, DRUMG_TM};
+static const char *const DPAR_NAME[DRUM_NGROUP][4] = {
     {"TUNE", "PUNCH", "DECAY", "LEVEL"}, {"TUNE", "TONE", "SNAPPY", "LEVEL"}, {"TONE", "DECAY", "SPREAD", "LEVEL"},
     {"TONE", "CH DECAY", "OH DECAY", "LEVEL"}, {"TUNE", "DECAY", "PITCH", "LEVEL"}};
 static const uint8_t WHITE[16] = PLAT_WHITE_KEYS;
@@ -114,6 +114,9 @@ static void seq_load(void)
 static void seq_save(void)
 {
     sq.d.cur = (uint8_t)view_pat();
+    /* de chorus is globaal: een veranderde stand gaat ook mee */
+    if (memcmp(&set.cho, &cho_stored, sizeof cho_stored) && plat_store_save(OBJ_SETTINGS, &set, sizeof set) == 0)
+        cho_stored = set.cho;
     if (plat_store_save(OBJ_SEQ, &sq.d, sizeof sq.d) == 0) { su.dirty = 0; app_say("SEQ", "SAVED"); }
     else app_say("SAVE", "FAILED");
 }
@@ -184,7 +187,7 @@ static int seq_key(int k)
         if (w >= 0) {
             pat->drum[su.inst] ^= (uint16_t)(1u << w);
             su.cursor = (uint8_t)w;
-        } else if (b >= 0 && b < D9_NINST) {
+        } else if (b >= 0 && b < DRUM_NINST) {
             su.inst = (uint8_t)b;
             if (su.rec) {                           /* zwarte toets: slaan en opnemen */
                 int st = su.cursor, p = view_pat();
@@ -281,7 +284,7 @@ static int seq_button(int b)
             seq_open(su.last);
             return 1;
         }
-        if (b == B_PLAY && ui.page != P_DELAY && ui.page != P_REVERB) { seq_toggle_play(); return 1; }
+        if (b == B_PLAY && ui.page != P_DELAY && ui.page != P_REVERB && ui.page != P_CHORUS) { seq_toggle_play(); return 1; }
         if (b == B_REC) { sq.want_play = 0; sq.stop_rev++; }    /* en daarna de gewone "alle noten uit" */
         return 0;
     }
@@ -320,7 +323,7 @@ static void seq_encoder(int k, int d)
     } else if (k == EN_ALGO) {
         if (su.page == SQ_TRACKS) su.track = (uint8_t)((su.track + d + 80) % SEQ_TRACKS);
         else if (su.page == SQ_DRUM) {
-            su.inst = (uint8_t)((su.inst + d + 60) % D9_NINST);
+            su.inst = (uint8_t)((su.inst + d + 60) % DRUM_NINST);
             if (!sq.playing) sq.aud_drum[su.inst]++;
         } else su.track = (uint8_t)(1 + (su.track - 1 + d + 70) % SEQ_SYNTHS);
     } else seq_change(k - EN_K1, d);

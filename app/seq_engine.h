@@ -1,9 +1,9 @@
-/* 8 sporen, 16 stappen: spoor 1 = 909-drumkit, spoor 2..8 = zeven monofone CZ-101-sporen met elk een
+/* 8 sporen, 16 stappen: spoor 1 = synthetische drumkit, spoor 2..8 = zeven monofone CZ-101-sporen met elk een
  * eigen patch. De sporen en het live toetsenbord delen samen 8 stemmen.
  * De hoofdlus schrijft alleen in d en in de tellers onder "verzoeken"; al het andere is van de audio. */
 #pragma once
 #include "dsp/cz_multi.h"
-#include "dsp/drum_909.h"
+#include "dsp/drum_synth.h"
 
 #define SEQ_STEPS 16
 #define SEQ_SYNTHS 7
@@ -21,7 +21,7 @@
 #define SEQ_CLOCK_LOST 22050u       /* zo lang geen clock: de externe clock is weg */
 
 typedef struct {
-    uint16_t drum[D9_NINST];
+    uint16_t drum[DRUM_NINST];
     uint8_t note[SEQ_SYNTHS][SEQ_STEPS];
 } seq_pat_t;
 
@@ -33,7 +33,7 @@ typedef struct {
     uint8_t level[SEQ_TRACKS];                      /* [0] = drums */
     uint8_t dly[SEQ_TRACKS], rev[SEQ_TRACKS];       /* send 0..100 % */
     int8_t timbre[SEQ_SYNTHS];
-    uint8_t dpar[D9_NGROUP][4];
+    uint8_t dpar[DRUM_NGROUP][4];
     seq_pat_t pat[SEQ_PATTERNS];
     uint8_t tpatch[SEQ_SYNTHS][128];
 } seq_data_t;
@@ -41,17 +41,17 @@ typedef struct {
 typedef struct {                                    /* indeling van v2.0.0 */
     uint32_t magic;
     uint8_t bpm, rev_send, mute, dmute;
-    uint16_t drum[D9_NINST];
+    uint16_t drum[DRUM_NINST];
     uint8_t note[SEQ_SYNTHS][SEQ_STEPS];
     uint8_t preset[SEQ_SYNTHS], level[SEQ_SYNTHS];
-    uint8_t dpar[D9_NGROUP][4];
+    uint8_t dpar[DRUM_NGROUP][4];
 } seq_data_v2_t;
 
 typedef struct {
     seq_data_t d;
     /* verzoeken van de hoofdlus */
     volatile uint8_t want_play;
-    volatile uint8_t aud_drum[D9_NINST];            /* tellers: een verhoging = een slag */
+    volatile uint8_t aud_drum[DRUM_NINST];            /* tellers: een verhoging = een slag */
     volatile uint8_t aud_syn[SEQ_SYNTHS], aud_note[SEQ_SYNTHS];
     volatile uint8_t par_rev, patch_rev, stop_rev;
     volatile int8_t queued;                         /* gekozen pattern dat nog moet ingaan; -1 = geen */
@@ -71,12 +71,12 @@ typedef struct {
     uint8_t bus_on;                                 /* iets stuurt naar delay of reverb */
     volatile uint8_t playing, step;
     cz_synth_t syn[SEQ_SYNTHS];
-    drum909_t drum;
+    drum_t drum;
     cz_synth_t *live;
     const uint8_t *(*patch_of)(int preset);
     uint32_t acc, len, order, age[SEQ_SYNTHS], aud_left[SEQ_SYNTHS];
     int32_t gain[SEQ_SYNTHS], send;
-    uint8_t applied[SEQ_SYNTHS], seen_drum[D9_NINST], seen_syn[SEQ_SYNTHS];
+    uint8_t applied[SEQ_SYNTHS], seen_drum[DRUM_NINST], seen_syn[SEQ_SYNTHS];
     uint8_t seen_par, seen_patch, seen_stop, seen_bpm, seen_mute, gate, busy;
     uint8_t alive;                                  /* bit t: spoor t moet gerenderd worden */
     uint8_t live_alive;                             /* het live toetsenbord ook */
