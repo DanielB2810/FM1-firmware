@@ -4,7 +4,6 @@
 #include "dsp/cz_synth.h"
 #include "dsp/cz_params.h"
 #include "dsp/fx_engine.h"
-#include "dsp/resampler.h"
 #include "cz_bank.h"
 #include "cz_random.h"
 #include "seq_engine.h"
@@ -28,7 +27,8 @@ _Static_assert(sizeof(settings_t) <= PLAT_STORE_MAX, "instellingen passen in een
 
 static settings_t set;
 static cz_synth_t cz;
-static cz_resamp_t rs;
+/* als cz_resamp_next, maar voor droog, delay-bus en reverb-bus tegelijk */
+static struct { uint32_t acc, scale; int32_t prev[3], cur[3]; } rs;
 static fx_delay_t dly;
 static fx_reverb_t rev;
 static int16_t dly_l[FX_DELAY_LEN] PLAT_POOL, dly_r[FX_DELAY_LEN] PLAT_POOL;
@@ -39,7 +39,9 @@ static seq_t sq;
 enum { EV_ON = 1, EV_OFF, EV_PATCH, EV_WAVES, EV_PANIC };
 static volatile uint16_t q[64];
 static volatile uint32_t q_w, q_r;
-static uint8_t staged[128];
+static uint8_t staged[SEQ_TRACKS][128];         /* [0] live patch, [1..7] synthsporen */
+static uint8_t ed_t;                            /* synthpagina's werken op: 0 = live patch, 1..7 = dat spoor */
+static int32_t live_d, live_r;                  /* REVERB/DELAY MIX als send van het live geluid, Q7 */
 static void post(uint32_t type, uint32_t arg)
 {
     if (q_w - q_r < 64u) { q[q_w & 63u] = (uint16_t)(type << 8 | arg); q_w++; }
@@ -67,8 +69,12 @@ static void midi_in(void)
     int port;
     while (plat_midi_in(&pkt, &port)) {
         const uint32_t st = (pkt >> 8) & 0xFFu, d1 = (pkt >> 16) & 0x7Fu, d2 = (pkt >> 24) & 0x7Fu;
-        if (st == 0xF8u) { midi_clock(); continue; }
-        if (st == 0xFAu) { clock_n = 0; continue; }
+        if (st == 0xF8u || st == 0xFAu || st == 0xFBu || st == 0xFCu) {
+            if (st == 0xF8u) midi_clock();
+            else if (st == 0xFAu) clock_n = 0;
+            seq_midi(&sq, (uint8_t)st, port);
+            continue;
+        }
         switch (st & 0xF0u) {
         case 0x90: if (d2) { cz_note_on(&cz, (uint8_t)d1); break; }
             /* fall through */
@@ -89,51 +95,124 @@ static void midi_in(void)
     }
 }
 
-static int16_t pull(void *ctx) { return cz_render((cz_synth_t *)ctx); }
-static int16_t pull_seq(void *ctx) { return seq_synth_sample((seq_t *)ctx); }
+static void pull_live(int32_t f[3])
+{
+    const int32_t v = cz_render(&cz);
+    f[0] = v;
+    f[1] = (v * live_d) >> 7;
+    f[2] = (v * live_r) >> 7;
+}
+
+#define LERP(i) (rs.prev[i] + (((rs.cur[i] - rs.prev[i]) * frac) >> 15))
+static inline __attribute__((always_inline)) void resample(int busy, int32_t out[3])    /* 40 kHz -> 44,1 kHz, lineair */
+{
+    int32_t frac;
+    rs.acc += 40000u;
+    if (rs.acc >= RATE) {
+        rs.acc -= RATE;
+        rs.prev[0] = rs.cur[0]; rs.prev[1] = rs.cur[1]; rs.prev[2] = rs.cur[2];
+        if (busy) seq_synth_frame(&sq, rs.cur);
+        else pull_live(rs.cur);
+    }
+    frac = (int32_t)((rs.acc * rs.scale) >> 15);
+    out[0] = LERP(0);
+    if (rs.prev[1] | rs.cur[1] | rs.prev[2] | rs.cur[2]) {      /* bussen leeg: niets te rekenen */
+        out[1] = LERP(1);
+        out[2] = LERP(2);
+    } else
+        out[1] = out[2] = 0;
+}
+#undef LERP
+
+/* Een gedeelde delay en reverb. Een effect staat aan zodra het live geluid of een spoor ernaartoe stuurt.
+ * Stuurt geen spoor: exact als v2.0.0 (live 100 % erin, MIX op de uitgang), dus dezelfde klank.
+ * Stuurt er wel een: uitgang op 100 %, en elke bron (live: MIX, spoor: SEND) bepaalt wat hij erin stopt. */
+static void fx_update(void)
+{
+    static uint8_t was_d, was_r;
+    int i, d = 0, r = 0;
+    for (i = 0; i < SEQ_TRACKS; i++) { d |= sq.d.dly[i] != 0; r |= sq.d.rev[i] != 0; }
+    live_d = !set.dly.on || !set.dly.mix ? 0 : d ? set.dly.mix * 128 / 100 : 128;
+    live_r = !set.rev.on || !set.rev.mix ? 0 : r ? set.rev.mix * 128 / 100 : 128;
+    sq.live_d = live_d;
+    sq.live_r = live_r;
+    if (fx_dirty || d != was_d || r != was_r) {
+        fx_delay_par_t dp = set.dly;
+        fx_reverb_par_t rp = set.rev;
+        fx_dirty = 0;
+        was_d = (uint8_t)d;
+        was_r = (uint8_t)r;
+        if (d) { dp.on = 1; dp.mix = 100; }
+        if (r) { rp.on = 1; rp.mix = 100; }
+        fx_delay_set(&dly, &dp, RATE, beat);
+        fx_reverb_set(&rev, &rp);
+    }
+}
+
+/* externe clock: de tempo-delay volgt, met speling zodat de echo niet gaat zweven */
+static void follow_tempo(void)
+{
+    if (sq.playing && sq.ext && sq.ext_len) {
+        const uint32_t b = sq.ext_len / 64u, diff = b > beat ? b - beat : beat - b;
+        if (diff > beat / 64u) { beat = b; fx_dirty = 1; }
+    }
+}
+
+static void midi_clock_out(void)                /* alleen bij eigen tempo; de engine telt */
+{
+    if (sq.out_start) { sq.out_start = 0; plat_midi_send(0x0Fu | 0xFAu << 8, TO_USB | TO_BLE); }
+    for (; sq.out_clocks; sq.out_clocks--) plat_midi_send(0x0Fu | 0xF8u << 8, TO_USB | TO_BLE);
+    if (sq.out_stop) { sq.out_stop = 0; plat_midi_send(0x0Fu | 0xFCu << 8, TO_USB | TO_BLE); }
+}
 
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 {
     uint32_t i;
     while (q_r != q_w) {
         const uint16_t e = q[q_r & 63u];
+        const uint32_t t = e & 0xFFu;           /* bij PATCH en WAVES: 0 = live, anders het spoor */
         q_r++;
         switch (e >> 8) {
         case EV_ON: cz_note_on(&cz, (uint8_t)e); break;
         case EV_OFF: cz_note_off(&cz, (uint8_t)e); break;
-        case EV_PATCH: cz_set_patch(&cz, staged); break;
-        case EV_WAVES: cz_apply_waves(&cz); break;
+        case EV_PATCH: cz_set_patch(t ? &sq.syn[t - 1] : &cz, staged[t]); break;
+        case EV_WAVES: cz_apply_waves(t ? &sq.syn[t - 1] : &cz); break;
         case EV_PANIC: cz_all_off(&cz); break;
         }
     }
     midi_in();
-    if (fx_dirty) {
-        fx_dirty = 0;
-        fx_delay_set(&dly, &set.dly, RATE, beat);
-        fx_reverb_set(&rev, &set.rev);
-    }
-    const int busy = seq_block(&sq);            /* 0: precies het pad van v1.1.0 */
+    follow_tempo();
+    fx_update();
+    const int busy = seq_block(&sq);            /* 0: alleen het live geluid */
+    midi_clock_out();
     for (i = 0; i < n; i++) {
-        int32_t l, r, drum = 0, send = 0;
+        int32_t f[3], l, r, dl, dr, il, ir, drum = 0, click = 0;
         if (busy) {
             seq_tick(&sq);
-            l = cz_resamp_next(&rs, pull_seq, &sq);
-            drum = drum909_sample(&sq.drum);
-            send = (drum * sq.send) >> 8;
+            resample(1, f);
+            drum = (drum909_sample(&sq.drum) * sq.dgain) >> 7;
+            f[1] += (drum * sq.dsend[0]) >> 7;
+            f[2] += (drum * sq.rsend[0]) >> 7;
+            if (sq.click_env) click = seq_click(&sq);
         } else
-            l = cz_resamp_next(&rs, pull, &cz);
-        r = l;
+            resample(0, f);
         samples++;
-        fx_delay_run(&dly, &l, &r);
-        l += send; r += send;                   /* drums: niet door de delay, deels in de reverb */
+        dl = dr = f[1];
+        fx_delay_run(&dly, &dl, &dr);
+        dl -= f[1]; dr -= f[1];                 /* alleen de echo's */
+        il = f[2] + ((dl * live_r) >> 7);       /* echo's ook in de reverb, als in v2.0.0 */
+        ir = f[2] + ((dr * live_r) >> 7);
+        l = il; r = ir;
         fx_reverb_run(&rev, &l, &r);
-        l += drum - send; r += drum - send;     /* droog blijft 100 % */
+        l += f[0] + dl + drum - il + click;     /* droog blijft 100 %; metronoom buiten de effecten */
+        r += f[0] + dr + drum - ir + click;
         l = (l * (int32_t)master_q12) >> 12;
         r = (r * (int32_t)master_q12) >> 12;
         if (rev.mix || dly.mix || busy) { l = fx_soft(l); r = fx_soft(r); }    /* droog + galm: niet hard clippen */
         lr[2 * i] = clamp(l, -32768, 32767) * 256;
         lr[2 * i + 1] = clamp(r, -32768, 32767) * 256;
     }
+    midi_clock_out();                           /* clocks die in dit blok vielen */
 }
 
 void app_overload(void) { seq_overload(&sq); }
@@ -171,7 +250,7 @@ static void fx_dry(void)
 
 static void send_patch(const uint8_t *p)
 {
-    memcpy(staged, p, 128);
+    memcpy(staged[0], p, 128);
     fx_dry();
     post(EV_PATCH, 0);
 }
@@ -217,7 +296,8 @@ void app_init(void)
     seq_load();
     seq_init(&sq, &cz, seq_patch);
     cz_init(&cz);
-    cz_resamp_init(&rs, RATE);
+    memset(&rs, 0, sizeof rs);
+    rs.scale = (1u << 30) / RATE;
     fx_delay_init(&dly, dly_l, dly_r);
     fx_reverb_init(&rev, rev_mem);
     apply_settings();
@@ -263,14 +343,26 @@ void app_say(const char *a, const char *b)
     ui.redraw = 1;
 }
 
+/* ------------------------------------------------------------ bewerkdoel: live patch of een synthspoor */
+static void track_store(const uint8_t *p);      /* seq_ui.h: bewerkte klank bij het patroon bewaren */
+static cz_synth_t *ed_syn(void) { return ed_t ? &sq.syn[ed_t - 1] : &cz; }
+static int ed_edited(void) { return ed_t ? (sq.d.own >> (ed_t - 1)) & 1 : ui.edited; }
+static void ed_load(const uint8_t *p)           /* hele patch opnieuw laden in het doel */
+{
+    memcpy(staged[ed_t], p, 128);
+    post(EV_PATCH, ed_t);
+    if (ed_t) track_store(p);
+}
+
 /* ------------------------------------------------------------ vibrato */
 #define VIB_DEFAULT_RATE 55     /* gebruikelijke waarde in de fabriekspresets */
 static void vib_edit(int delay, int rate, int depth)
 {
     /* rate 0 duurt 17 s per golf: onhoorbaar. Alleen invullen op het moment dat diepte wordt aangezet. */
-    if (depth > 0 && !cz.patch.vib_depth[0] && !rate) rate = VIB_DEFAULT_RATE;
-    cz_vib_set(&cz.patch, delay, rate, depth);
-    cz.vib_on = 1;              /* een modwheel op 0 (CC1) mag de knoppen niet blokkeren */
+    cz_synth_t *c = ed_syn();
+    if (depth > 0 && !c->patch.vib_depth[0] && !rate) rate = VIB_DEFAULT_RATE;
+    cz_vib_set(&c->patch, delay, rate, depth);
+    c->vib_on = 1;              /* een modwheel op 0 (CC1) mag de knoppen niet blokkeren */
 }
 
 /* ------------------------------------------------------------ pagina's: vier parameters elk */
@@ -298,21 +390,35 @@ static const char *const ONOFF[2] = {"OFF", "ON"};
 
 static int detune_semi(void)
 {
-    const int s = cz.patch.detune_semi & 0x7f;
-    return (cz.patch.detune_negative & 1) ? -s : s;
+    const cz_patch_t *pt = &ed_syn()->patch;
+    const int s = pt->detune_semi & 0x7f;
+    return (pt->detune_negative & 1) ? -s : s;
+}
+
+static const char *send_text(int v)
+{
+    static char b[2][8];
+    static int at;
+    char *o = b[at ^= 1];
+    if (!v) return "OFF";
+    o[0] = 0; cat(o, num(v)); cat(o, "%");
+    return o;
 }
 
 static param_t param(int k)
 {
     param_t p = {"", 0, 0, 0, 0};
-    cz_patch_t *pt = &cz.patch;
+    cz_patch_t *pt = &ed_syn()->patch;
     cz_line_t *l = &pt->line[ui.line];
     cz_env_t *e = &l->env[ui.env];
     switch (ui.page) {
     case P_PLAY:
-        if (k == 0) p = (param_t){"TIMBRE", set.timbre, -64, 63, 0};
+        if (k == 0) p = (param_t){"TIMBRE", ed_t ? sq.d.timbre[ed_t - 1] : set.timbre, -64, 63, 0};
         else if (k == 1) p = (param_t){"VIB DEPTH", pt->vib_depth[0], 0, 99, 0};
-        else if (k == 2) p = (param_t){"DELAY MIX", set.dly.mix, 0, 100, 0};
+        else if (ed_t) {                        /* op een spoor: zijn eigen sends */
+            const int v = k == 2 ? sq.d.dly[ed_t] : sq.d.rev[ed_t];
+            p = (param_t){k == 2 ? "DLY SEND" : "REV SEND", v, 0, 100, send_text(v)};
+        } else if (k == 2) p = (param_t){"DELAY MIX", set.dly.mix, 0, 100, 0};
         else p = (param_t){"REVERB MIX", set.rev.mix, 0, 100, 0};
         break;
     case P_EDIT:
@@ -390,9 +496,10 @@ static param_t param(int k)
 
 static void line_select(int v)                  /* verandert de stemverdeling: patch opnieuw laden */
 {
-    memcpy(staged, &cz.patch, 128);
-    staged[0] = (uint8_t)((staged[0] & ~3) | v);
-    post(EV_PATCH, 0);
+    uint8_t p[128];
+    memcpy(p, &ed_syn()->patch, 128);
+    p[0] = (uint8_t)((p[0] & ~3) | v);
+    ed_load(p);
 }
 
 /* ------------------------------------------------------------ randomizer */
@@ -403,7 +510,7 @@ static uint32_t rnd_state;
 static void randomize(int what)
 {
     cz_patch_t next;
-    memcpy(&next, &cz.patch, 128);
+    memcpy(&next, &ed_syn()->patch, 128);
     if (!ui.has_undo) {
         memcpy(ui.undo, &next, 128);
         ui.undo_edited = ui.edited;
@@ -419,8 +526,8 @@ static void randomize(int what)
         app_say("RANDOM", "ENVELOPES");
     } else if (what == R_FULL) {
         rnd_full(&next, &rnd_state);
-        cz.vib_on = 1;
-        ui.rolled = 1;
+        ed_syn()->vib_on = 1;
+        if (!ed_t) ui.rolled = 1;
         app_say("RANDOM", "PATCH");
     } else {
         char name[8] = {0};
@@ -428,24 +535,22 @@ static void randomize(int what)
         rnd_one_env(&next, ui.line, ui.env, &rnd_state);
         app_say("RANDOM", name);
     }
-    memcpy(staged, &next, 128);
-    post(EV_PATCH, 0);
+    ed_load((const uint8_t *)&next);
     ui.step = 0;
-    ui.edited = 1;
+    if (!ed_t) ui.edited = 1;
     ui.redraw = 1;
 }
 
 static void undo_random(void)
 {
     if (!ui.has_undo) return;
-    memcpy(staged, ui.undo, 128);
-    post(EV_PATCH, 0);
-    ui.edited = ui.undo_edited;
-    ui.rolled = ui.undo_rolled;
+    ed_load(ui.undo);
+    if (!ed_t) { ui.edited = ui.undo_edited; ui.rolled = ui.undo_rolled; }
     ui.has_undo = 0;
     app_say("UNDO", "");
 }
 
+static void su_dirty(void);                     /* seq_ui.h */
 static void change(int k, int delta)
 {
     if (ui.page == P_RANDOM) {                  /* elke draaistap is een nieuwe worp */
@@ -454,26 +559,31 @@ static void change(int k, int delta)
         return;
     }
     const param_t p = param(k);
-    cz_patch_t *pt = &cz.patch;
+    cz_patch_t *pt = &ed_syn()->patch;
     cz_line_t *l = &pt->line[ui.line];
     cz_env_t *e = &l->env[ui.env];
     const int v = clamp(p.value + delta, p.lo, p.hi);
-    int patch_edit = 0, i;
+    int patch_edit = 0, stored = 0, i;
     if (v == p.value) return;
     switch (ui.page) {
     case P_PLAY:
-        if (k == 0) set.timbre = (int8_t)v;
-        else if (k == 1) { vib_edit(pt->vib_delay[0], pt->vib_rate[0], v); patch_edit = 1; }
+        if (k == 1) { vib_edit(pt->vib_delay[0], pt->vib_rate[0], v); patch_edit = 1; }
+        else if (ed_t) {
+            if (k == 0) sq.d.timbre[ed_t - 1] = (int8_t)v;
+            else if (k == 2) sq.d.dly[ed_t] = (uint8_t)v;
+            else sq.d.rev[ed_t] = (uint8_t)v;
+            su_dirty();
+        } else if (k == 0) set.timbre = (int8_t)v;
         else if (k == 2) { set.dly.mix = (uint8_t)v; set.dly.on = v != 0; }
         else { set.rev.mix = (uint8_t)v; set.rev.on = v != 0; }
         break;
     case P_EDIT:
         patch_edit = 1;
-        if (k == 0) line_select(v);
+        if (k == 0) { line_select(v); stored = 1; }
         else {
             if (k == 3) pt->line[0].wave[1] = (uint8_t)((pt->line[0].wave[1] & ~0x38) | (v == 1 ? 0x20 : v == 2 ? 0x18 : 0));
             else cz_wave_set(l, k == 1 ? v : cz_wave_get(l, 0), k == 2 ? v : cz_wave_get(l, 1));
-            post(EV_WAVES, 0);
+            post(EV_WAVES, ed_t);
         }
         break;
     case P_TUNE:
@@ -481,7 +591,7 @@ static void change(int k, int delta)
         if (k == 0) pt->pflag = (uint8_t)((pt->pflag & 3) | (v > 0 ? 4 : v < 0 ? 8 : 0));
         else if (k == 1) { pt->detune_negative = v < 0; pt->detune_semi = (uint8_t)(v < 0 ? -v : v); }
         else if (k == 2) pt->detune_fine = (uint8_t)(v << 2);
-        else line_select(v);
+        else { line_select(v); stored = 1; }
         break;
     case P_KEYF:                                        /* werkt vanaf de volgende noot */
         patch_edit = 1;
@@ -499,7 +609,7 @@ static void change(int k, int delta)
     }
     case P_LFO:
         patch_edit = 1;
-        if (k == 0) { pt->vib_wave = LFOB[v]; cz.vib_on = 1; }
+        if (k == 0) { pt->vib_wave = LFOB[v]; ed_syn()->vib_on = 1; }
         else vib_edit(k == 1 ? v : pt->vib_delay[0], k == 2 ? v : pt->vib_rate[0], k == 3 ? v : pt->vib_depth[0]);
         break;
     case P_DELAY:
@@ -523,19 +633,32 @@ static void change(int k, int delta)
         ui.slot = (uint8_t)(v - 1);
         break;
     }
-    if (patch_edit) { ui.edited = 1; ui.has_undo = 0; }    /* handwerk: een volgende worp bewaart dit eerst */
-    else apply_settings();
+    if (patch_edit) {                                       /* handwerk: een volgende worp bewaart dit eerst */
+        if (!ed_t) ui.edited = 1;
+        else if (!stored) track_store((const uint8_t *)pt);
+        ui.has_undo = 0;
+    } else apply_settings();
     ui.redraw = 1;
 }
 
 static void save(void)
 {
-    memcpy(set.user[ui.slot], &cz.patch, 128);
+    memcpy(set.user[ui.slot], &ed_syn()->patch, 128);
     set.user_used |= (uint8_t)(1u << ui.slot);
-    set.preset = (uint8_t)(32 + ui.slot);
-    ui.rolled = ui.has_undo = 0;
+    if (ed_t) {                                 /* het spoor gebruikt voortaan dit slot */
+        sq.d.preset[ed_t - 1] = (uint8_t)(32 + ui.slot);
+        sq.d.own &= (uint8_t)~(1u << (ed_t - 1));
+        su_dirty();
+        ui.has_undo = 0;
+    } else {
+        set.preset = (uint8_t)(32 + ui.slot);
+        ui.rolled = ui.has_undo = 0;
+    }
     sq.patch_rev++;                             /* een spoor kan dit slot gebruiken */
-    if (plat_store_save(OBJ_SETTINGS, &set, sizeof set) == 0) { ui.edited = 0; app_say("SAVED", ""); }
+    if (plat_store_save(OBJ_SETTINGS, &set, sizeof set) == 0) {
+        if (!ed_t) ui.edited = 0;
+        app_say("SAVED", "");
+    }
     else app_say("SAVE", "FAILED");
 }
 
@@ -561,7 +684,11 @@ static void button(int b)
     case B_GLO: ui.page = P_GLOBAL; break;
     case B_SAVE:
         if (ui.page == P_SAVE) save();
-        else { ui.page = P_SAVE; ui.slot = set.preset >= 32 ? (uint8_t)(set.preset - 32) : 0; }
+        else {
+            const int pr = ed_t ? sq.d.preset[ed_t - 1] : set.preset;
+            ui.page = P_SAVE;
+            ui.slot = pr >= 32 ? (uint8_t)(pr - 32) : 0;
+        }
         break;
     case B_PLAY:                                        /* effect aan/uit op de effectpagina's */
         if (ui.page == P_DELAY) { set.dly.on = !set.dly.on; if (set.dly.on && !set.dly.mix) set.dly.mix = 30; }
@@ -604,7 +731,10 @@ static void input(void)
         if ((btn & (1u << k)) && !(ui.btn & (1u << k))) button((int)k);
     for (k = 0; k < NE; k++) {
         if (!(d = plat_enc((int)k))) continue;
-        if (k == EN_PRESET) load_preset(set.preset + d);
+        if (k == EN_PRESET) {
+            if (ed_t && !su.page) track_preset(ed_t - 1, (sq.d.preset[ed_t - 1] + d + SEQ_PRESETS * 8) % SEQ_PRESETS);
+            else load_preset(set.preset + d);
+        }
         else if (su.page) seq_encoder((int)k, d);
         else if (k == EN_ALGO) {
             if (ui.page == P_ENV) { const int x = (ui.line * 3 + ui.env + d + 60) % 6; ui.line = (uint8_t)(x / 3); ui.env = (uint8_t)(x % 3); }
@@ -618,11 +748,12 @@ static void input(void)
     }
     ui.keys = keys;
     ui.btn = btn;
+    sq.metro = su.rec && (su.page == SQ_DRUM || su.page == SQ_SYNTH);
     if (su.page)
         plat_leds(btn | 1u << B_SEQ | (su.rec ? 1u << B_REC : 0u) | (sq.want_play ? 1u << B_PLAY : 0u)
                   | (su.dirty ? 1u << B_SAVE : 0u), seq_key_leds(keys));
     else
-        plat_leds(btn | (ui.edited ? 1u << B_SAVE : 0u) | (sq.want_play ? 1u << B_PLAY : 0u), keys);
+        plat_leds(btn | (ed_edited() ? 1u << B_SAVE : 0u) | (sq.want_play ? 1u << B_PLAY : 0u), keys);
 }
 
 void app_input_only(void) { input(); }
@@ -653,18 +784,20 @@ static void thick_line(int x0, int y0, int x1, int y1, uint16_t c)
 
 static void draw_head(void)                             /* het "CZ-LCD": preset en golfvormen */
 {
-    const cz_patch_t *pt = &cz.patch;
-    const char *name = ui.rolled ? "RANDOM" : set.preset < 32 ? CZ_NAME[set.preset] : "USER";
+    const cz_patch_t *pt = &ed_syn()->patch;
+    const int preset = ed_t ? sq.d.preset[ed_t - 1] : set.preset;
+    const char *name = !ed_t && ui.rolled ? "RANDOM" : preset < 32 ? CZ_NAME[preset] : "USER";
     char t[48];
     int x, w1, w2;
 
     cv_begin(240, HEAD_H, LCD_BG);
     t[0] = 0;
-    if (set.preset < 32) {
-        const char bank[3] = {(char)('A' + set.preset / 8), '-', 0};
-        cat(t, bank); cat(t, num(set.preset % 8 + 1));
-    } else { cat(t, "U-"); cat(t, num(set.preset - 31)); }
-    if (ui.edited) cat(t, "*");
+    if (ed_t) { cat(t, "T"); cat(t, num(ed_t + 1)); }          /* spoornummer als op TRACKS */
+    else if (preset < 32) {
+        const char bank[3] = {(char)('A' + preset / 8), '-', 0};
+        cat(t, bank); cat(t, num(preset % 8 + 1));
+    } else { cat(t, "U-"); cat(t, num(preset - 31)); }
+    if (ed_edited()) cat(t, "*");
     x = cv_text(6, 2, &FONT_M, t, LCD_INK) + 10;
     if (x + text_w(&FONT_M, name) <= 238) cv_text(x, 2, &FONT_M, name, LCD_INK);
     else cv_text(x, 7, &FONT_B, name, LCD_INK);         /* lange naam: kleiner in plaats van afgekapt */
@@ -686,7 +819,7 @@ static void draw_head(void)                             /* het "CZ-LCD": preset 
 
 static void draw_graph(void)                            /* 8-staps envelope: breedte volgt uit rate */
 {
-    const cz_env_t *e = &cz.patch.line[ui.line].env[ui.env];
+    const cz_env_t *e = &ed_syn()->patch.line[ui.line].env[ui.env];
     const int end = e->end & 7;
     char t[24];
     int i, x, y, total = 0, at = 0;
@@ -728,14 +861,21 @@ static void draw_graph(void)                            /* 8-staps envelope: bre
 static void draw_page(void)                             /* de pagina en de vier knoppen */
 {
     const char *status = GROUP[ui.page];
-    int i;
+    char tr[12] = "TRACK ";
+    int i, sends = 0;
 
     cv_begin(240, PAGE_H, C_BLACK);
     cv_rect(0, 0, 240, 2, C_LINE);
     cv_text(6, 3, &FONT_B, PAGE[ui.page], C_WHITE);
-    if (ui.page == P_DELAY) status = set.dly.on ? "FX: ON" : "FX: OFF";
-    if (ui.page == P_REVERB) status = set.rev.on ? "FX: ON" : "FX: OFF";
-    text_right(236, 3, &FONT_B, status, C_GRAY);
+    for (i = 0; i < SEQ_TRACKS; i++) sends |= ui.page == P_DELAY ? sq.d.dly[i] : sq.d.rev[i];
+    if (ui.page == P_DELAY) status = set.dly.on ? "FX: ON" : sends ? "FX: TRACKS" : "FX: OFF";
+    if (ui.page == P_REVERB) status = set.rev.on ? "FX: ON" : sends ? "FX: TRACKS" : "FX: OFF";
+    if (ed_t && ui.page != P_DELAY && ui.page != P_REVERB && ui.page != P_GLOBAL) {
+        cat(tr, num(ed_t + 1));
+        status = tr;
+        text_right(236, 3, &FONT_B, status, C_HI);
+    } else
+        text_right(236, 3, &FONT_B, status, C_GRAY);
     for (i = 0; i < 4; i++) {                           /* 2x2, genummerd als de encoders K1..K4 */
         const param_t p = param(i);
         const int cx = 3 + (i % 2) * 120, cy = 22 + (i / 2) * 38;
@@ -809,6 +949,10 @@ void app_frame(void)
         midi_program = -1;
     }
     if (ui.msg_until && plat_ms() >= ui.msg_until) { ui.msg_until = 0; ui.redraw = 1; }
+    if (su.page) {                                      /* pattern, chain of externe clock veranderd */
+        const uint32_t now = seq_shown_state();
+        if (now != su.shown_state) { su.shown_state = now; ui.redraw = 1; }
+    }
     if (ui.redraw && q_r == q_w) {                      /* pas tekenen als de audio de wijziging zag */
         ui.redraw = 0;
         draw();
@@ -843,7 +987,18 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "dmute")) *got = sq.d.dmute;
     else if (!strcmp(what, "bpm")) *got = sq.d.bpm;
     else if (!strcmp(what, "busy")) *got = sq.busy;
-    else if (!strcmp(what, "bd")) *got = sq.d.drum[0];
+    else if (!strcmp(what, "bd")) *got = sq.d.pat[sq.pat].drum[0];
+    else if (!strcmp(what, "pat")) *got = sq.pat + 1;
+    else if (!strcmp(what, "queued")) *got = sq.queued + 1;
+    else if (!strcmp(what, "chain")) *got = sq.d.chain;
+    else if (!strcmp(what, "focus")) *got = ed_t ? ed_t + 1 : 0;
+    else if (!strcmp(what, "own")) *got = sq.d.own;
+    else if (!strcmp(what, "ext")) *got = sq.ext;
+    else if (!strcmp(what, "metro")) *got = sq.metro;
+    else if (!strcmp(what, "step")) *got = sq.step + 1;
+    else if (!strcmp(what, "track")) *got = su.track + 1;
+    else if (!strcmp(what, "dsend")) *got = sq.d.dly[su.track];
+    else if (!strcmp(what, "rsend")) *got = sq.d.rev[su.track];
     else return 0;
     return 1;
 }
