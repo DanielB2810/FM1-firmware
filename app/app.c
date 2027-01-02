@@ -12,6 +12,7 @@
 #define NUSER 8
 #define NPRESET (32 + NUSER)
 #define SET_MAGIC 0x435A4631u
+#define INIT_SLOT (NPRESET - 1)      /* slot 40: INIT PATCH zolang er niets is bewaard */
 
 typedef struct {
     uint32_t magic;
@@ -200,9 +201,10 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
             drum = (drum_sample(&sq.drum) * sq.dgain) >> 7;
             f[1] += (drum * sq.dsend[0]) >> 7;
             f[2] += (drum * sq.rsend[0]) >> 7;
-            if (sq.click_env) click = seq_click(&sq);
         } else
             resample(0, f);
+        if (sq.metro | sq.free_on) seq_metro(&sq);
+        if (sq.click_env) click = seq_click(&sq);
         samples++;
         dl = dr = f[1];
         fx_delay_run(&dly, &dl, &dr);
@@ -228,6 +230,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 void app_overload(void) { seq_overload(&sq); }
 
 static void apply_settings(void);
+static void rec_cancel(void);               /* seq_ui.h */
 static void seq_load(void);
 static const uint8_t *seq_patch(int n);
 void app_panic(void)                    /* direct stil, de geladen patch blijft */
@@ -237,6 +240,7 @@ void app_panic(void)                    /* direct stil, de geladen patch blijft 
     cz_init(&cz);
     cz_set_patch(&cz, keep);
     seq_reset(&sq);
+    rec_cancel();
     apply_settings();
 }
 
@@ -265,13 +269,20 @@ static void send_patch(const uint8_t *p)
     post(EV_PATCH, 0);
 }
 
+static int is_init(int n) { return n == INIT_SLOT && !(set.user_used & (1u << (n - 32))); }
+
+static const uint8_t *preset_patch(int n)
+{
+    if (n < 32) return CZ_BANK[n];
+    if (set.user_used & (1u << (n - 32))) return set.user[n - 32];
+    return is_init(n) ? CZ_INIT : CZ_BANK[0];
+}
+
 static void load_preset(int n)
 {
     n = (n + NPRESET) % NPRESET;
     set.preset = (uint8_t)n;
-    if (n < 32) send_patch(CZ_BANK[n]);
-    else if (set.user_used & (1u << (n - 32))) send_patch(set.user[n - 32]);
-    else send_patch(CZ_BANK[0]);
+    send_patch(preset_patch(n));
     ui.edited = ui.rolled = ui.has_undo = 0;
     ui.redraw = 1;
 }
@@ -319,8 +330,7 @@ void app_init(void)
     fx_delay_init(&dly, dly_l, dly_r);
     fx_reverb_init(&rev, rev_mem);
     apply_settings();
-    cz_set_patch(&cz, set.preset < 32 ? CZ_BANK[set.preset] :
-                 (set.user_used & (1u << (set.preset - 32))) ? set.user[set.preset - 32] : CZ_BANK[0]);
+    cz_set_patch(&cz, preset_patch(set.preset));
 }
 
 int app_sysex(const uint8_t *p, uint32_t n)
@@ -328,6 +338,7 @@ int app_sysex(const uint8_t *p, uint32_t n)
     uint8_t patch[128];
     if (!cz_syx_parse(p, n, patch)) return 0;
     send_patch(patch);
+    ed_t = 0;                           /* de import is de live patch: SAVE moet die bewaren, niet een spoorklank */
     ui.edited = 1;
     ui.rolled = ui.has_undo = 0;
     app_say("SYSEX", "GELADEN");
@@ -395,7 +406,7 @@ static const char *const HINT[NPAGE] = {
     "SELECT: PAGE   ARP: RANDOM", "ALGO: LINE   EDIT: LINE   SEQ: RANDOM", "SELECT: PAGE   SEQ: RANDOM",
     "SELECT: STEP  ALGO/ENV: TYPE  SEQ: RND", "SELECT: PAGE   SEL: DETUNE", "SELECT: PAGE",
     "PLAY: ON/OFF  SEQ: SYNC  FX: REVERB", "PLAY: ON/OFF  FX: CHORUS", "PLAY: ON/OFF   FX: DELAY", "TURN A KNOB TO ROLL",
-    "SELECT: PAGE   REC: NOTES OFF", "PRESS SAVE AGAIN TO STORE"};
+    "SELECT: PAGE   REC 2x: NOTES OFF", "PRESS SAVE AGAIN TO STORE"};
 typedef struct { const char *name; int value, lo, hi; const char *text; } param_t;
 static const char *const LINES[4] = {"1", "2", "1+1'", "1+2'"};
 static const char *const WAVES[9] = {"-", "1:SAW", "2:SQUARE", "3:PULSE", "4:DBL SINE", "5:SAW-PLS", "6:RESO I", "7:RESO II", "8:RESO III"};
@@ -719,6 +730,8 @@ static void button(int b)
             const int pr = ed_t ? sq.d.preset[ed_t - 1] : set.preset;
             ui.page = P_SAVE;
             ui.slot = pr >= 32 ? (uint8_t)(pr - 32) : 0;
+            if (is_init(pr))                    /* vanaf INIT PATCH: eerste lege slot voorstellen */
+                for (ui.slot = 0; ui.slot < NUSER - 2 && (set.user_used >> ui.slot & 1); ui.slot++) { }
         }
         break;
     case B_PLAY:                                        /* effect aan/uit op de effectpagina's */
@@ -732,7 +745,6 @@ static void button(int b)
         else if (ui.page == P_ENV) randomize(R_ENV);
         else if (ui.page == P_EDIT || ui.page == P_TUNE) randomize(R_OSC);
         break;
-    case B_REC: post(EV_PANIC, 0); break;
     case B_OCTDN: if (set.octave > -2) set.octave--; app_say("OCTAVE", num(set.octave)); break;
     case B_OCTUP: if (set.octave < 2) set.octave++; app_say("OCTAVE", num(set.octave)); break;
     }
@@ -753,6 +765,7 @@ static void input(void)
             ui.note[k] = (uint8_t)note;
             post(EV_ON, note);
             plat_midi_send(0x09u | 0x90u << 8 | note << 16 | 64u << 24, TO_USB | TO_BLE);
+            if (su.page != SQ_DRUM) rec_note(rec_track(), (int)note, (int)k, 0);   /* live opnemen, elke pagina */
         } else if (!(keys & bit) && (ui.live & bit)) {
             ui.live &= ~bit;
             post(EV_OFF, ui.note[k]);
@@ -780,12 +793,14 @@ static void input(void)
     }
     ui.keys = keys;
     ui.btn = btn;
-    sq.metro = su.rec && (su.page == SQ_DRUM || su.page == SQ_SYNTH);
+    rec_update(keys);
+    sq.metro = su.rec;
     if (su.page)
         plat_leds(btn | 1u << B_SEQ | (su.rec ? 1u << B_REC : 0u) | (sq.want_play ? 1u << B_PLAY : 0u)
                   | (su.dirty ? 1u << B_SAVE : 0u), seq_key_leds(keys));
     else
-        plat_leds(btn | (ed_edited() ? 1u << B_SAVE : 0u) | (sq.want_play ? 1u << B_PLAY : 0u), keys);
+        plat_leds(btn | (su.rec ? 1u << B_REC : 0u) | (ed_edited() ? 1u << B_SAVE : 0u)
+                  | (sq.want_play ? 1u << B_PLAY : 0u), keys);
 }
 
 void app_input_only(void) { input(); }
@@ -814,13 +829,26 @@ static void thick_line(int x0, int y0, int x1, int y1, uint16_t c)
     cv_line(x0, y0 + 1, x1, y1 + 1, c);
 }
 
+#define LCD_REC RGB(180, 30, 30)
+static const char *rec_label(void) { return sq.counting == 1 ? "CNT 1" : sq.counting == 2 ? "CNT 2" : "REC"; }
+static int rec_badge_w(void) { return su.rec ? text_w(&FONT_B, rec_label()) + 8 : 0; }
+static void rec_badge(int xr, int y)                    /* rode REC / CNT n, rechts uitgelijnd op xr */
+{
+    const int w = rec_badge_w();
+    if (!w) return;
+    cv_rect(xr - w, y, w, 18, LCD_REC);
+    cv_text(xr - w + 4, y + 1, &FONT_B, rec_label(), C_WHITE);
+}
+
 static void draw_head(void)                             /* het "CZ-LCD": preset en golfvormen */
 {
     const cz_patch_t *pt = &ed_syn()->patch;
     const int preset = ed_t ? sq.d.preset[ed_t - 1] : set.preset;
-    const char *name = !ed_t && ui.rolled ? "RANDOM" : preset < 32 ? CZ_NAME[preset] : "USER";
+    const char *name = !ed_t && ui.rolled ? "RANDOM" : preset < 32 ? CZ_NAME[preset]
+                       : is_init(preset) ? "INIT PATCH" : "USER";
     char t[48];
     int x, w1, w2;
+    const int right = su.rec ? 236 - rec_badge_w() : 238;  /* ruimte voor de REC-indicator */
 
     cv_begin(240, HEAD_H, LCD_BG);
     t[0] = 0;
@@ -831,8 +859,9 @@ static void draw_head(void)                             /* het "CZ-LCD": preset 
     } else { cat(t, "U-"); cat(t, num(preset - 31)); }
     if (ed_edited()) cat(t, "*");
     x = cv_text(6, 2, &FONT_M, t, LCD_INK) + 10;
-    if (x + text_w(&FONT_M, name) <= 238) cv_text(x, 2, &FONT_M, name, LCD_INK);
-    else cv_text(x, 7, &FONT_B, name, LCD_INK);         /* lange naam: kleiner in plaats van afgekapt */
+    if (x + text_w(&FONT_M, name) <= right) cv_text(x, 2, &FONT_M, name, LCD_INK);
+    else if (x + text_w(&FONT_B, name) <= right) cv_text(x, 7, &FONT_B, name, LCD_INK);    /* lange naam: kleiner */
+    else cv_text(x, 9, &FONT_XS, name, LCD_INK);
 
     cv_text(6, 29, &FONT_B, LINES[pt->pflag & 3], LCD_INK);
     w1 = cz_wave_get(&pt->line[ui.line], 0);
@@ -844,8 +873,9 @@ static void draw_head(void)                             /* het "CZ-LCD": preset 
     if (ui.msg_until > plat_ms()) {
         cv_rect(0, 0, 240, 28, LCD_INK);
         x = cv_text(6, 2, &FONT_M, ui.msg[0], LCD_BG);
-        cv_text(x + 12, 2, &FONT_M, ui.msg[1], LCD_BG);
+        x = cv_text(x + 12, 2, &FONT_M, ui.msg[1], LCD_BG);
     }
+    if (ui.msg_until <= plat_ms() || x <= 236 - rec_badge_w()) rec_badge(236, 5);
     cv_blit(0, 0);
 }
 
@@ -982,6 +1012,10 @@ void app_frame(void)
         midi_program = -1;
     }
     if (ui.msg_until && plat_ms() >= ui.msg_until) { ui.msg_until = 0; ui.redraw = 1; }
+    {                                                   /* REC aan/uit of aftelmaat veranderd: indicator */
+        const uint8_t now = (uint8_t)(su.rec | sq.counting << 1);
+        if (now != su.shown_rec) { su.shown_rec = now; ui.redraw = 1; }
+    }
     if (su.page) {                                      /* pattern, chain of externe clock veranderd */
         const uint32_t now = seq_shown_state();
         if (now != su.shown_state) { su.shown_state = now; ui.redraw = 1; }
@@ -1030,6 +1064,11 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "own")) *got = sq.d.own;
     else if (!strcmp(what, "ext")) *got = sq.ext;
     else if (!strcmp(what, "metro")) *got = sq.metro;
+    else if (!strcmp(what, "rec")) *got = su.rec;
+    else if (!strcmp(what, "count")) *got = sq.counting;
+    else if (!strcmp(what, "click")) *got = sq.click_env != 0 || sq.free_on;
+    else if (!strncmp(what, "n2_", 3)) *got = sq.d.pat[sq.pat].note[0][atoi(what + 3) - 1];   /* spoor 2, stap n */
+    else if (!strncmp(what, "n3_", 3)) *got = sq.d.pat[sq.pat].note[1][atoi(what + 3) - 1];
     else if (!strcmp(what, "step")) *got = sq.step + 1;
     else if (!strcmp(what, "track")) *got = su.track + 1;
     else if (!strcmp(what, "dsend")) *got = sq.d.dly[su.track];

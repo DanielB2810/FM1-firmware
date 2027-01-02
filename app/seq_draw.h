@@ -35,9 +35,10 @@ static void seq_draw_grid(void)
     if (su.page == SQ_TRACKS) { cat(t, "  CHAIN "); cat(t, sq.d.chain ? num(sq.d.chain) : "OFF"); }
     if (su.dirty) cat(t, "*");
     cv_text(6, 2, &FONT_B, t, LCD_INK);
-    t[0] = 0; cat(t, su.rec ? "REC " : ""); cat(t, !sq.want_play ? "STOP " : sq.ext ? "EXT " : "PLAY ");
+    t[0] = 0; cat(t, !sq.want_play ? "STOP " : sq.ext ? "EXT " : "PLAY ");
     cat(t, num(sq.playing && sq.ext && sq.ext_bpm ? sq.ext_bpm : sq.d.bpm));
     text_right(236, 2, &FONT_B, t, LCD_INK);
+    rec_badge(230 - text_w(&FONT_B, t), 2);
     if (ui.msg_until > plat_ms()) {
         cv_rect(0, 0, 240, 22, LCD_INK);
         i = cv_text(6, 2, &FONT_B, ui.msg[0], LCD_BG);

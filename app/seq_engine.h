@@ -55,7 +55,11 @@ typedef struct {
     volatile uint8_t aud_syn[SEQ_SYNTHS], aud_note[SEQ_SYNTHS];
     volatile uint8_t par_rev, patch_rev, stop_rev;
     volatile int8_t queued;                         /* gekozen pattern dat nog moet ingaan; -1 = geen */
-    volatile uint8_t metro;                         /* metronoom: live opnemen staat aan */
+    volatile uint8_t metro;                         /* metronoom: REC staat aan */
+    volatile uint8_t count_req;                     /* PLAY met REC aan: eerst 2 maten aftellen */
+    volatile uint8_t held, mon;                     /* bit t: live-opname houdt spoor t vast; mon: je hoort het via dat spoor */
+    volatile int8_t skip_t;                         /* net opgenomen noot: spoor en stap die niet nog eens aanslaan */
+    volatile uint8_t skip_step, skip_mon;
     volatile int32_t live_d, live_r;                /* sends van het live toetsenbord, Q7 */
     /* audio */
     volatile uint8_t pat;                           /* klinkende pattern */
@@ -70,6 +74,10 @@ typedef struct {
     uint32_t click_env, click_ph, click_inc;
     uint8_t bus_on;                                 /* iets stuurt naar delay of reverb */
     volatile uint8_t playing, step;
+    volatile uint8_t counting;                      /* aftellen: 0 = niet, 1 of 2 = de maat */
+    volatile uint32_t nstep;                        /* gespeelde stappen sinds de start */
+    uint32_t c_acc, m_acc;                          /* klok van het aftellen en van de losse metronoom */
+    uint8_t c_step, m_step, free_on;
     cz_synth_t syn[SEQ_SYNTHS];
     drum_t drum;
     cz_synth_t *live;
@@ -96,5 +104,8 @@ int32_t seq_click(seq_t *s);                        /* metronoom, per uitgangssa
 void    seq_midi(seq_t *s, uint8_t status, int port);       /* 0xF8 / FA / FB / FC, uit de audio-context */
 void    seq_from_v2(seq_data_t *d, const seq_data_v2_t *o); /* v2.0.0-patroon wordt pattern 1 */
 void    seq_record_pos(const seq_t *s, int *pat, int *step); /* dichtstbijzijnde stap (live opnemen) */
+void    seq_metro(seq_t *s);                        /* per uitgangssample: metronoom terwijl de sequencer stilstaat */
+int     seq_count_early(const seq_t *s);            /* 1 = laatste halve stap van het aftellen */
+int     seq_next_pat(const seq_t *s);               /* het pattern na stap 16 */
 int     seq_voices(const seq_t *s);                 /* stemmen in gebruik, live + sporen */
 void    seq_overload(seq_t *s);                     /* het audioblok was bijna te laat: sporen geven stemmen op */

@@ -74,11 +74,11 @@ int main(void)
         fx_delay_par_t dp = {0, 0, 35, 35, 30, 0}; fx_reverb_par_t rp = {0, 60, 40, 0};
         int same = 1; long tail = 0;
         fx_delay_init(&d, dl, dr); fx_reverb_init(&v, rm);
-        fx_delay_set(&d, &dp, 44100, 22050); fx_reverb_set(&v, &rp, 0);
+        fx_delay_set(&d, &dp, 44100, 22050); fx_reverb_set(&v, &rp);
         for (i = 0; i < 50000; i++) { int32_t x = (rand() % 60000) - 30000, L = x, R = x; fx_delay_run(&d, &L, &R); fx_reverb_run(&v, &L, &R); same &= L == x && R == x; }
         CHECK(same, "uitgeschakeld: uitgang bit-gelijk aan droog signaal");
         dp = (fx_delay_par_t){1, 0, 74, 100, 0, 100}; rp = (fx_reverb_par_t){1, 100, 0, 100};
-        fx_delay_set(&d, &dp, 44100, 22050); fx_reverb_set(&v, &rp, 100);
+        fx_delay_set(&d, &dp, 44100, 22050); fx_reverb_set(&v, &rp);
         for (i = 0; i < 44100 * 90; i++) { int32_t L = i < 4410 ? (rand() % 60000) - 30000 : 0, R = L; fx_delay_run(&d, &L, &R); fx_reverb_run(&v, &L, &R); if (i > 44100 * 89) tail += labs(L) + labs(R); }
         CHECK(tail / 88200 < 4, "staart na 90 s bij maximum: gemiddeld %ld", tail / 88200);
         dp.sync = 1; fx_delay_set(&d, &dp, 44100, 22050);

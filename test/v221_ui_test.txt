@@ -1,0 +1,145 @@
+# v2.2.1: REC op elke pagina, 2 maten aftellen, live opnemen met HOLD, INIT PATCH, SysEx
+wait 2600
+expect rec 0
+tap REC
+wait 100
+expect rec 1
+expect metro 1
+expect click 1
+expect track 2
+expect playing 0
+shot rec_home.png
+# vrij oefenen: niets wordt opgenomen
+key 7 down
+wait 300
+key 7 up
+wait 100
+expect n2_2 0
+tap PLAY
+wait 300
+expect count 1
+expect playing 0
+shot cnt1.png
+wait 2000
+expect count 2
+shot cnt2.png
+# een iets te vroege eerste noot (ongeveer 50 ms voor de tel) komt op stap 1
+wait 1640
+key 2 down
+wait 100
+expect playing 1
+expect count 0
+expect n2_1 55
+key 2 up
+wait 60
+# stap 5: aanhouden tot stap 8, dus 5 = noot, 6 en 7 = HOLD, 8 blijft
+wait 300
+key 12 down
+wait 375
+key 12 up
+wait 100
+expect n2_5 65
+expect n2_6 255
+expect n2_7 255
+expect n2_8 39
+shot rec_playing.png
+# andere pagina's: opname en metronoom blijven aan
+tap ENV
+wait 100
+expect rec 1
+expect metro 1
+shot rec_env.png
+tap FX
+wait 100
+expect rec 1
+shot rec_fx.png
+tap SEQ
+wait 100
+tap HOME
+tap SEQ
+wait 100
+expect seq 1
+expect rec 1
+shot rec_tracks.png
+tap SEQ
+wait 100
+tap SEQ
+wait 100
+expect seq 3
+expect rec 1
+shot rec_synth.png
+# punch-out en punch-in tijdens het spelen: geen aftellen, niet stoppen
+tap REC
+wait 100
+expect rec 0
+expect metro 0
+expect playing 1
+tap REC
+wait 100
+expect rec 1
+expect count 0
+expect playing 1
+tap PLAY
+wait 200
+expect playing 0
+expect rec 1
+# gestopt op SYNTH: stap voor stap, als v2.2.0
+turn SELECT 3
+wait 100
+tapkey 9
+wait 100
+expect rec 1
+shot step_synth.png
+# PLAY nog eens tijdens het aftellen = afbreken
+tap PLAY
+wait 500
+expect count 1
+tap PLAY
+wait 200
+expect count 0
+expect playing 0
+# REC uit tijdens het aftellen = afbreken
+tap PLAY
+wait 500
+tap REC
+wait 200
+expect rec 0
+expect count 0
+expect playing 0
+# zonder REC: PLAY start meteen
+tap PLAY
+wait 200
+expect playing 1
+expect count 0
+tap PLAY
+wait 3000
+# INIT PATCH op slot 40
+tap HOME
+turn PRESET 39
+wait 2000
+expect preset 39
+shot init.png
+midi 90 3C 40
+wait 500
+expect voices 1
+midi 80 3C 00
+wait 2000
+expect voices 0
+# SysEx-import en opslaan in slot 33
+sysex F0 44 00 00 70 20 60 02 00 00 00 00 00 00 00 08 00 01 02 03 02 00 00 07 03 00 06 0C 00 07 01 08 01 00 00 0A 02 00 02 00 00 00 00 07 00 0E 06 02 00 07 07 0F 07 09 09 00 08 09 0C 00 00 0C 03 00 00 0C 03 00 00 0C 03 00 00 0C 03 00 00 0C 03 00 00 03 00 0C 07 0F 07 0B 0B 05 06 04 0C 0E 0D 06 0C 00 00 04 04 00 00 04 04 00 00 04 04 00 00 04 04 00 00 00 00 00 08 00 00 00 04 00 00 00 04 00 00 00 04 00 00 00 04 00 00 00 04 00 00 00 04 00 00 00 04 00 00 0A 02 00 00 00 00 00 00 07 00 0E 06 02 00 07 07 0F 07 09 09 00 08 09 0C 00 00 0C 03 00 00 0C 03 00 00 0C 03 00 00 0C 03 00 00 0C 03 00 00 03 00 0C 07 0F 07 0B 0B 05 06 04 0C 0E 0D 06 0C 00 00 04 04 00 00 04 04 00 00 04 04 00 00 04 04 00 00 00 00 00 08 00 00 00 04 00 00 00 04 00 00 00 04 00 00 00 04 00 00 00 04 00 00 00 04 00 00 00 04 00 00 F7
+wait 100
+expect edited 1
+shot sysex.png
+tap SAVE
+wait 100
+shot sysex_slot.png
+tap SAVE
+wait 1500
+expect preset 32
+expect edited 0
+turn PRESET -1
+wait 100
+turn PRESET 1
+wait 100
+expect preset 32
+shot sysex_saved.png

@@ -4,6 +4,7 @@
 #define SEQ_RATE 44100u
 #define GATE_AUDITION 12000u
 #define TRACK_MASK 0x21u            /* solo gebruikt alleen stem 0 en 5 */
+#define COUNT_STEPS 32              /* aftellen: 2 maten */
 
 void seq_defaults(seq_data_t *d)
 {
@@ -92,6 +93,10 @@ void seq_reset(seq_t *s)
     s->step = 0;
     s->queued = -1;
     s->ext = s->metro = 0;
+    s->count_req = s->counting = s->free_on = 0;
+    s->held = s->mon = 0;
+    s->skip_t = -1;
+    s->nstep = 0;
     s->mq_n = s->out_start = s->out_stop = s->out_clocks = 0;
     s->click_env = 0;
     for (t = 0; t < SEQ_SYNTHS; t++) synth_init(s, t);
@@ -230,11 +235,19 @@ static void set_tempo(seq_t *s)
 }
 
 /* het pattern dat na stap 16 komt: eerst de eigen keuze, dan de chain */
-static int next_pat(const seq_t *s)
+int seq_next_pat(const seq_t *s)
 {
     if (s->queued >= 0) return s->queued;
     if (s->d.chain) return s->pat + 1 < s->d.chain ? s->pat + 1 : 0;
     return s->pat;
+}
+
+/* 1200 Hz op de eerste tel van de maat, 800 Hz op de andere */
+static void click(seq_t *s, int high)
+{
+    s->click_env = 7000u << 8;
+    s->click_ph = 1u << 30;                             /* begint op nul: geen tik in de tik */
+    s->click_inc = high ? 116870916u : 77913944u;
 }
 
 static void play_step(seq_t *s)
@@ -242,40 +255,81 @@ static void play_step(seq_t *s)
     const seq_pat_t *p;
     int i;
     s->step = (uint8_t)((s->step + 1) % SEQ_STEPS);
-    if (!s->step && !s->first) { s->pat = (uint8_t)next_pat(s); s->queued = -1; }
+    if (!s->step && !s->first) { s->pat = (uint8_t)seq_next_pat(s); s->queued = -1; }
     s->first = 0;
     s->gate = 1;
+    s->nstep++;
     p = &s->d.pat[s->pat];
     if (!(s->d.mute & 1))
         for (i = 0; i < DRUM_NINST; i++)
             if (((p->drum[i] >> s->step) & 1) && !((s->d.dmute >> i) & 1)) drum_trigger(&s->drum, i);
     for (i = 0; i < SEQ_SYNTHS; i++) {
         const uint8_t n = p->note[i][s->step];
+        const int skip = s->skip_t == i && s->skip_step == s->step;
+        if (skip || ((s->held >> i) & 1)) {             /* live-opname: je speelt deze noot nu zelf */
+            const int via_track = skip ? s->skip_mon : (s->mon >> i) & 1;
+            if (skip) s->skip_t = -1;
+            if (!via_track) { track_off(s, i); s->aud_left[i] = 0; }
+            continue;
+        }
         if (n == SEQ_HOLD) continue;
         if (n == SEQ_REST || ((s->d.mute >> (i + 1)) & 1)) track_off(s, i);
         else track_on(s, i, n);
         s->aud_left[i] = 0;
     }
-    if (s->metro && !(s->step & 3)) {                   /* 1200 Hz op stap 1, 800 Hz op 5, 9 en 13 */
-        s->click_env = 7000u << 8;
-        s->click_ph = 1u << 30;                         /* begint op nul: geen tik in de tik */
-        s->click_inc = s->step ? 77913944u : 116870916u;
-    }
+    if (s->metro && !(s->step & 3)) click(s, !s->step); /* stap 1, 5, 9 en 13 */
 }
 
 void seq_record_pos(const seq_t *s, int *pat, int *step)
 {
     int st = s->step, p = s->pat;
-    if (s->acc > s->len / 2) { st = (st + 1) % SEQ_STEPS; if (!st) p = next_pat(s); }
+    if (s->acc > s->len / 2) { st = (st + 1) % SEQ_STEPS; if (!st) p = seq_next_pat(s); }
     *pat = p;
     *step = st;
+}
+
+static void transport_go(seq_t *s, int step, int ext);
+
+static void count_tick(seq_t *s)
+{
+    if (s->c_acc >= s->len) {
+        s->c_acc -= s->len;
+        if (s->c_step == COUNT_STEPS) {                 /* afgeteld: stap 1 in deze zelfde sample */
+            s->counting = 0;
+            transport_go(s, 0, 0);
+            return;
+        }
+        if (!(s->c_step & 3)) click(s, !(s->c_step & 15));
+        s->counting = (uint8_t)(1 + s->c_step / SEQ_STEPS);
+        s->c_step++;
+    }
+    s->c_acc += 256u;
+}
+
+int seq_count_early(const seq_t *s)
+{
+    return s->counting && s->c_step == COUNT_STEPS && s->c_acc > s->len / 2;
+}
+
+void seq_metro(seq_t *s)
+{
+    if (!s->metro || s->playing || s->want_play || !s->len) { s->free_on = 0; return; }
+    if (!s->free_on) { s->free_on = 1; s->m_step = 0; s->m_acc = s->len; }  /* eerste tik meteen */
+    if (s->m_acc >= s->len) {
+        s->m_acc -= s->len;
+        if (!(s->m_step & 3)) click(s, !s->m_step);
+        s->m_step = (uint8_t)((s->m_step + 1) % SEQ_STEPS);
+    }
+    s->m_acc += 256u;
 }
 
 void seq_tick(seq_t *s)
 {
     int i;
-    for (i = 0; i < SEQ_SYNTHS; i++)
-        if (s->aud_left[i] && !--s->aud_left[i]) track_off(s, i);
+    for (i = 0; i < SEQ_SYNTHS; i++)                    /* een vastgehouden toets houdt de proefnoot aan */
+        if (s->aud_left[i] && !(s->aud_left[i] == 1 && ((s->held & s->mon) >> i & 1)) && !--s->aud_left[i])
+            track_off(s, i);
+    if (s->counting) count_tick(s);
     if (!s->playing) return;
     if (!s->ext) {
         if (s->acc >= s->len) { s->acc -= s->len; s->clk_k = 0; play_step(s); }
@@ -284,10 +338,11 @@ void seq_tick(seq_t *s)
     if (s->acc < 0x40000000u) s->acc += 256u;           /* extern: de clock zet de stappen, dit alleen de gate */
     if (s->gate && s->acc >= s->len - (s->len >> 2)) {  /* noot los op 3/4 van de stap, tenzij HOLD volgt */
         const int next = (s->step + 1) % SEQ_STEPS;
-        const seq_pat_t *p = &s->d.pat[next ? s->pat : next_pat(s)];
+        const seq_pat_t *p = &s->d.pat[next ? s->pat : seq_next_pat(s)];
         s->gate = 0;
         for (i = 0; i < SEQ_SYNTHS; i++)
-            if (p->note[i][next] != SEQ_HOLD) track_off(s, i);
+            if (p->note[i][next] != SEQ_HOLD && !((s->held & s->mon) >> i & 1) && !(s->skip_t == i && s->skip_mon))
+                track_off(s, i);
     }
 }
 
@@ -318,6 +373,8 @@ static void transport_stop(seq_t *s)
 {
     int i;
     s->want_play = s->playing = s->ext = 0;
+    s->held = s->mon = 0;
+    s->skip_t = -1;
     s->seen_bpm = 0;                        /* terug naar het eigen tempo */
     for (i = 0; i < SEQ_SYNTHS; i++) track_off(s, i);
 }
@@ -330,6 +387,8 @@ static void transport_go(seq_t *s, int step, int ext)
     s->step = (uint8_t)((step + SEQ_STEPS - 1) % SEQ_STEPS);
     s->first = 1;
     s->gate = 0;
+    s->nstep = 0;
+    s->count_req = s->counting = 0;
     s->clk_got = 0;
     s->local_wait = 0;
     if (s->queued >= 0) { s->pat = (uint8_t)s->queued; s->queued = -1; }
@@ -452,6 +511,13 @@ int seq_block(seq_t *s)
             if (s->clk_age < SEQ_CLOCK_LOST) {          /* er loopt een clock: meteen in de maat meelopen */
                 transport_go(s, (int)((s->pos + SEQ_CLOCKS - 1) / SEQ_CLOCKS % SEQ_STEPS), 1);
                 s->local_wait = 1;
+            } else if (s->counting || s->count_req) {
+                if (!s->counting) {
+                    s->count_req = 0;
+                    s->counting = 1;
+                    s->c_step = 0;
+                    s->c_acc = s->len;                  /* eerste tik meteen */
+                }
             } else
                 transport_go(s, 0, 0);
         } else {
@@ -459,6 +525,10 @@ int seq_block(seq_t *s)
             else s->stop_pos = s->pos;
             transport_stop(s);
         }
+    }
+    if (!s->want_play) {                                /* PLAY of REC tijdens het aftellen: afbreken */
+        if (s->counting) { s->held = s->mon = 0; s->skip_t = -1; }
+        s->count_req = s->counting = 0;
     }
     if (s->playing && s->local_wait && !s->clk_got && s->clk_age >= SEQ_CLOCK_LOST)
         transport_go(s, 0, 0);                          /* PLAY op de FM-1, maar de clock was net weg */
@@ -476,7 +546,7 @@ int seq_block(seq_t *s)
     for (i = 0; i < SEQ_SYNTHS; i++)
         if (s->aud_left[i] || !cz_multi_quiet(&s->syn[i], TRACK_MASK)) s->alive |= (uint8_t)(1u << i);
     s->live_alive = !cz_multi_quiet(s->live, 0xFFu);       /* live noten beginnen altijd op een blokgrens */
-    busy = s->playing || s->alive || drum_active(&s->drum) || s->click_env;
+    busy = s->playing || s->counting || s->alive || drum_active(&s->drum);   /* de tik loopt buiten de synth om */
     s->busy = (uint8_t)busy;
     if (busy)                                           /* nieuwe live noten gaan voor */
         while (seq_voices(s) > s->limit) {

@@ -1,7 +1,6 @@
 wait 2600
 expect dlymix 0
 expect revon 0
-expect shimmer 0
 # vibrato vanaf een preset zonder vibrato (A-1: rate 0, depth 0)
 midi B0 01 00
 tap LFO
@@ -25,13 +24,11 @@ turn K3 40
 turn K4 50
 wait 100
 expect revon 1
-expect shimmer 50
 shot reverb.png
 # nieuwe preset start weer droog
 turn PRESET 1
 wait 100
 expect revon 0
-expect shimmer 0
 tap HOME
 wait 100
 shot home.png

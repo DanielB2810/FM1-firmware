@@ -139,7 +139,7 @@ expect metro 1
 tap SEQ
 wait 100
 expect seq 1
-expect metro 0
+expect metro 1
 tap SAVE
 wait 1500
 tap PLAY

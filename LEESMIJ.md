@@ -21,7 +21,8 @@ Lees vóór het flashen in de fm1-base README het deel over herstel. v2.1.2 draa
 
 ## Bediening
 
-PRESET: 1-32 fabriek, 33-40 eigen slots. MASTER: volume. OCT-/OCT+: octaaf. REC: alle noten uit.
+PRESET: 1-32 fabriek, 33-40 eigen slots (40 = INIT PATCH zolang je daar niets bewaart). MASTER: volume. OCT-/OCT+: octaaf.
+REC: opname en metronoom aan/uit op elke pagina behalve TRACKS (zie v2.2.1).
 SELECT: pagina bladeren (op ENVELOPE: stap). ALGO: line 1/2 (op ENVELOPE: DCA/DCW/DCO per line).
 Onderaan elke pagina staat welke knop wat doet; de vakjes 1-4 zijn K1-K4.
 
@@ -65,7 +66,7 @@ Alle v1.1.0-pagina's en knoppen werken als voorheen.
 |---|---|
 | SEQ | sequencer openen, daarna TRACKS > DRUMS > SYNTH. Op DELAY, ENVELOPE, LINE/WAVE en DETUNE houdt SEQ zijn oude functie: eerst HOME |
 | PLAY | start/stop, overal behalve op DELAY, REVERB en CHORUS (daar: effect aan/uit voor het live geluid) |
-| REC | in DRUMS/SYNTH: opname aan/uit. Op TRACKS: pattern kopiëren. Buiten de sequencer: stop en alle noten uit |
+| REC | overal: opname aan/uit. Op TRACKS: pattern kopiëren |
 | SAVE | in de sequencerschermen: alle 8 patterns, chain, mixer, drumklank en spoorklanken bewaren |
 | OCT-/OCT+ | op TRACKS: CHAIN lager/hoger (OFF, 1-8); elders octaaf |
 | een synthknop (HOME, EDIT, ...) | terug naar die pagina; de sequencer speelt door |
@@ -79,7 +80,7 @@ Alle v1.1.0-pagina's en knoppen werken als voorheen.
 K1-K4 per drum: BD tune, punch, decay, level. SD tune, tone, snappy, level. CP tone, decay, spread, level.
 CH/OH (gedeeld) tone, CH decay, OH decay, level. TM tune, decay, pitch, level (decay onder 15 = rimshot).
 
-Opnemen: in SYNTH speelt elke toets een noot in (gestopt: stap voor stap; spelend: op de dichtstbijzijnde stap).
+Opnemen: zie v2.2.1. In SYNTH speelt elke toets een noot in (gestopt: stap voor stap).
 In DRUMS slaan de zwarte toetsen dan aan en nemen op. Toetsen die de sequencer niet gebruikt, spelen de live patch.
 
 Goed om te weten:
@@ -135,8 +136,8 @@ Goed om te weten:
 - De toetsen blijven de live patch spelen. Terug naar de live patch: SEQ, spoor 1 kiezen, HOME.
 
 ### Metronoom
-Klinkt vanzelf als de sequencer speelt en REC aanstaat in DRUMS of SYNTH: 1200 Hz op stap 1, 800 Hz op 5, 9 en 13,
-buiten delay en reverb.
+Klinkt zolang REC aanstaat (sinds v2.2.1 ook gestopt en op elke pagina): 1200 Hz op stap 1, 800 Hz op 5, 9 en 13,
+buiten delay, reverb en chorus.
 
 ### MIDI-sync
 - Start, Stop, Continue en Clock (USB, TRS, Bluetooth) sturen de sequencer; 6 clocks per stap. Bovenin staat EXT.
@@ -153,6 +154,54 @@ boven 90 %) werkt zoals voorheen.
 ### Opslag
 Een patroon van v2.0.0 wordt P1. Een zelf ingestelde DRUM REV SEND wordt de REV SEND van spoor 1 (de oude
 standaard 15 niet). Na SAVE in v2.1.2 kan v2.0.0 het patroon niet meer lezen.
+
+## v2.2.1: opnemen vanaf elke pagina, count-in, INIT PATCH
+
+### REC
+- REC zet de opname aan of uit op elke pagina behalve TRACKS (daar blijft het pattern kopiëren). Een rode **REC**
+  staat dan in de bovenste balk. REC blijft aan als je van pagina wisselt, ook over TRACKS heen.
+- De metronoom begint meteen op het ingestelde BPM. Zolang de sequencer stilstaat wordt er niets opgenomen: vrij
+  oefenen. Uitzondering: op SYNTH en DRUMS werkt de stap-voor-stap invoer zoals in v2.2.0.
+- Druk je op een synthpagina op REC terwijl spoor 1 (DRUMS) gekozen is, dan wordt dat het laatst gekozen synthspoor
+  (standaard 2).
+- **Alle noten uit** (was: REC buiten de sequencer): druk gestopt op een synthpagina twee keer op REC (aan en weer
+  uit). Bij het uitzetten gaan alle noten uit. Stoppen tijdens het spelen doe je met PLAY.
+
+### PLAY met REC aan: 2 maten aftellen
+- 8 tikken (hoog op tel 1 van elke maat), bovenin **CNT 1** en **CNT 2**. Daarna begint de sequencer op stap 1, de
+  metronoom loopt door en alles wat je op de toetsen speelt wordt opgenomen, op elke pagina.
+- Een noot tot een halve stap vóór de eerste tel komt op stap 1.
+- Aangehouden noten worden HOLD-stappen (hooguit 16 stappen in totaal). Sporen zijn monofoon: de laatste toets telt.
+- PLAY of REC tijdens het aftellen breekt af.
+- Speelt de sequencer al, dan start REC de opname meteen (punch-in) en stopt REC hem weer (punch-out).
+- Geen count-in als er een externe MIDI clock loopt of als de DAW start: dan volgt de FM-1 de DAW.
+- Op DELAY, REVERB en CHORUS blijft PLAY het effect schakelen. Start of stop op een andere pagina.
+
+### Goed om te weten
+- Op de synthpagina's hoor je tijdens het inspelen je live-geluid, maar het pattern speelt later af met de **preset van
+  het spoor**. Kies die op SYNTH met K1.
+- In het standaardpattern staat op spoor 2 al een baslijn; wat je inspeelt komt daar doorheen.
+- Noten van een extern MIDI-keyboard worden niet opgenomen, alleen de toetsen van de FM-1.
+- Bewaren: SAVE in een sequencerscherm (SEQ). SAVE op een synthpagina bewaart de patch, niet het pattern.
+
+### INIT PATCH (slot 40)
+Line 1, zaagtand, geen detune, vibrato, ring/noise of effecten; de toon houdt aan zolang je de toets indrukt.
+Heb je in slot 40 al iets bewaard, dan blijft dat gewoon staan. Bewaar je zelf iets in slot 40, dan is INIT PATCH daar
+weg. Druk je vanuit INIT PATCH op SAVE, dan wordt het eerste lege slot voorgesteld.
+
+### CZ-101-patches (.syx) via USB inladen en opslaan
+1. Sluit de FM-1 met USB aan en zet hem op HOME (of een andere synthpagina).
+2. Stuur het `.syx`-bestand met een SysEx-programma (bv. SysEx Librarian op macOS, MIDI-OX op Windows) naar de poort
+   van de FM-1. Eén klank per keer.
+3. Op het scherm verschijnt **SYSEX GELADEN**. Speel om te proberen.
+4. **SAVE**, kies met K1 slot 33-40 (1-8), nogmaals **SAVE**.
+
+Werkt met CZ-101-toondumps van één klank (256 nibbles, 263 of 264 bytes). Andere formaten en banken in één bericht
+worden genegeerd. Tot je SAVE doet is de klank weg na een presetwissel of uitzetten.
+
+### Getest
+In de simulator, niet op een FM-1. Zonder REC is de audio in de simulator bit-gelijk aan v2.2.0.
+Geen wijzigingen aan de synth-, drum- en effectcode; opslagindeling gelijk, dus slots en patterns blijven.
 
 ## MIDI
 
@@ -183,6 +232,8 @@ die sommige librarians verwachten is er niet.
     czfm1/build/host/czfm1_host test/v21_ui_test.txt uitvoermap   # sends, patterns, spoor tweaken, metronoom, sync
     gcc -std=c11 -O2 -Iapp test/chorus_test.c app/dsp/fx_engine.c -lm -o chorus && ./chorus
     czfm1/build/host/czfm1_host test/chorus_ui_test.txt uitvoermap   # chorus-pagina
+    gcc -std=c11 -O2 -Iapp test/countin_test.c app/seq_engine.c app/dsp/{upd933,cz_synth,cz_params,cz_multi,drum_synth}.c -o countin && ./countin
+    czfm1/build/host/czfm1_host test/v221_ui_test.txt uitvoermap     # REC, count-in, HOLD, INIT PATCH, SysEx
 
 ## Licenties
 

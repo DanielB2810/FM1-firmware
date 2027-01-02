@@ -12,7 +12,7 @@ int main(void)
     for (c = 0; c < 6; c++) {
         fx_reverb_t v; fx_reverb_par_t p = {1, (uint8_t)cases[c][0], (uint8_t)cases[c][1], 100};
         double dry = 0, wet = 0, lr = 0, ll = 0, rr = 0, e[5] = {0}; int peak = 0;
-        fx_reverb_init(&v, mem); fx_reverb_set(&v, &p, cases[c][2]);
+        fx_reverb_init(&v, mem); fx_reverb_set(&v, &p);
         for (i = 0; i < 44100 * 100; i++) {       /* 4 s akkoord, daarna stilte */
             int32_t x = i < 176400 ? (int32_t)(3000 * (sin(i*.0372) + sin(i*.0469) + sin(i*.0558))) : 0, L = x, R = x;
             double wl, wr;
