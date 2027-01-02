@@ -13,6 +13,16 @@
 #define FX_HALL_DIFF_R (193u + 461u + 1187u)
 typedef struct { uint8_t on, sync, time10, feedback, damp, mix; } fx_delay_par_t;
 typedef struct { uint8_t on, size, damp, mix; } fx_reverb_par_t;
+/* Stereo chorus: twee korte delaylijnen met een driehoek-LFO in tegenfase. */
+#define FX_CHORUS_LEN 1024u         /* samples per kant (23 ms); samen 4 KB */
+typedef struct { uint8_t on, rate, depth, tone, mix; } fx_chorus_par_t;      /* 0..99, mix 0..100 */
+typedef struct {
+    int16_t *l, *r;
+    uint32_t w, phase, inc;
+    int32_t depth, depth_to;        /* zwaai, samples in Q8 */
+    int32_t coef, lp_l, lp_r;       /* toon: laagdoorlaat op het natte signaal (Q8, staat in Q4) */
+    int32_t mix, mix_to;            /* 0..256 */
+} fx_chorus_t;
 typedef struct { int16_t *l, *r; uint32_t w, target_q8, cur_q8; int32_t lp_l, lp_r, fb, coef, mix, mix_to; uint8_t on; } fx_delay_t;
 typedef struct { int16_t *buf; uint32_t len, pos; } fx_line_t;
 typedef struct { fx_line_t ap1, d1, ap2, d2; int32_t lp, hp; uint32_t phase; } fx_half_t;
@@ -45,3 +55,6 @@ void fx_delay_run(fx_delay_t *d, int32_t *l, int32_t *r);
 void fx_reverb_init(fx_reverb_t *v, int16_t *mem);
 void fx_reverb_set(fx_reverb_t *v, const fx_reverb_par_t *p);
 void fx_reverb_run(fx_reverb_t *v, int32_t *l, int32_t *r);
+void fx_chorus_init(fx_chorus_t *c, int16_t *left, int16_t *right);     /* elk FX_CHORUS_LEN */
+void fx_chorus_set(fx_chorus_t *c, const fx_chorus_par_t *p);
+void fx_chorus_run(fx_chorus_t *c, int32_t *l, int32_t *r);             /* uit: raakt niets aan */

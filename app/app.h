@@ -7,8 +7,10 @@
 #define APP_BLE_AT_BOOT 1
 #define APP_SYSEX
 #define APP_SPLASH                        /* eigen opstartscherm (app.c app_splash) */
-enum { OBJ_SETTINGS, OBJ_PANEL, OBJ_BLE, OBJ_NOBJ };
-#define APP_STORE_MAP {0xFC000u, 0xDC000u, 0xDE000u}
+#define APP_OVERLOAD                      /* v2: vangnet voor de sequencer (app.c app_overload) */
+void app_overload(void);
+enum { OBJ_SETTINGS, OBJ_PANEL, OBJ_BLE, OBJ_SEQ, OBJ_NOBJ };   /* OBJ_SEQ: nieuw in v2, de rest ongewijzigd */
+#define APP_STORE_MAP {0xFC000u, 0xDC000u, 0xDE000u, 0xDA000u}
 void app_splash(void);
 void app_init(void);
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12);

@@ -2,6 +2,8 @@
 
 `app/` is een fm1-base-app (C11). Basis: https://github.com/charlesvestal/fm1-base (getest met commit 7bc43d4).
 
+Engelstalige quick start: `FM1-CZ101-QuickStart.pdf`.
+
 ## Bouwen (Linux x86-64; op macOS gaat de toolchain via Docker/podman)
 
     git clone --recursive https://github.com/charlesvestal/fm1-base
@@ -15,7 +17,7 @@
 Zonder hardware:  `python3 tools/build.py czfm1 --host` (simulator) of `--web` (browser, vereist Zig).
 Simulator-test:   `czfm1/build/host/czfm1_host smoke.txt uitvoermap`   (kopieer test/smoke.txt)
 
-Lees vóór het flashen in de fm1-base README het deel over herstel. Deze firmware is nog nooit op een FM-1 gestart.
+Lees vóór het flashen in de fm1-base README het deel over herstel. v2.1.2 draait op een FM-1; de chorus van v2.2.0 is alleen in de simulator getest.
 
 ## Bediening
 
@@ -33,11 +35,12 @@ Onderaan elke pagina staat welke knop wat doet; de vakjes 1-4 zijn K1-K4.
 | LFO | Vibrato | vorm | delay | rate | depth |
 | FX | Delay | tijd of verdeling | feedback | damping | mix |
 | FX nogmaals | Reverb (hall) | size | damping | mix | |
+| FX nog eens | Stereo chorus | rate | depth | tone | mix |
 | ARP | Randomize | osc/wave | alle envelopes | hele patch | undo |
 | GLO | Global | bend range | porta-tijd | portamento | solo |
 | SAVE | Opslaan | slot | | | |
 
-Op de effectpagina's: PLAY = effect aan/uit, SEQ (delay) = vrij / 1/4 / 1/8. / 1/8 / 1/16 op MIDI-clock.
+FX bladert DELAY > REVERB > CHORUS. Op de effectpagina's: PLAY = effect aan/uit, SEQ (delay) = vrij / 1/4 / 1/8. / 1/8 / 1/16 op MIDI-clock.
 SAVE opent de slotkeuze, nogmaals SAVE schrijft patch en instellingen.
 
 ### Randomizer
@@ -49,8 +52,107 @@ SAVE opent de slotkeuze, nogmaals SAVE schrijft patch en instellingen.
   presetwissel of SAVE begint een nieuwe reeks.
 - Een worp breekt klinkende noten af. Delay, reverb, timbre en global blijven staan.
 
-Delay en reverb staan uit bij het opstarten en na elke presetwissel. Het droge signaal blijft altijd op 100 %.
+Delay en reverb staan uit bij het opstarten en na elke presetwissel. Bij delay en reverb blijft het droge signaal
+op 100 %. De chorus werkt anders, zie hieronder.
 Key follow werkt vanaf de volgende noot. Zet je vibrato-diepte aan terwijl rate 0 is, dan wordt rate 55.
+
+## v2.0.0: sequencer en synthetische drums
+
+8 sporen van 16 stappen: spoor 1 = drums (BD SD CP CH OH TM), spoor 2 t/m 8 = zeven monofone CZ-101-sporen met elk een eigen preset (1-40).
+Alle v1.1.0-pagina's en knoppen werken als voorheen.
+
+| Knop | Werking |
+|---|---|
+| SEQ | sequencer openen, daarna TRACKS > DRUMS > SYNTH. Op DELAY, ENVELOPE, LINE/WAVE en DETUNE houdt SEQ zijn oude functie: eerst HOME |
+| PLAY | start/stop, overal behalve op DELAY, REVERB en CHORUS (daar: effect aan/uit voor het live geluid) |
+| REC | in DRUMS/SYNTH: opname aan/uit. Op TRACKS: pattern kopiëren. Buiten de sequencer: stop en alle noten uit |
+| SAVE | in de sequencerschermen: alle 8 patterns, chain, mixer, drumklank en spoorklanken bewaren |
+| OCT-/OCT+ | op TRACKS: CHAIN lager/hoger (OFF, 1-8); elders octaaf |
+| een synthknop (HOME, EDIT, ...) | terug naar die pagina; de sequencer speelt door |
+
+| Scherm | Toetsen | K1-K4 | ALGO / SELECT |
+|---|---|---|---|
+| TRACKS | witte 1-8: spoor mute | BPM, TRK LEVEL, DLY SEND, REV SEND | ALGO: spoor / SELECT: pattern |
+| DRUMS | witte 1-16: stappen; zwarte 1-6: BD..TM mute | zie hieronder | instrument / stap |
+| SYNTH | witte 1-16: stap aan/uit | preset, noot (-, HOLD, C1-C7), level, stap | spoor / stap |
+
+K1-K4 per drum: BD tune, punch, decay, level. SD tune, tone, snappy, level. CP tone, decay, spread, level.
+CH/OH (gedeeld) tone, CH decay, OH decay, level. TM tune, decay, pitch, level (decay onder 15 = rimshot).
+
+Opnemen: in SYNTH speelt elke toets een noot in (gestopt: stap voor stap; spelend: op de dichtstbijzijnde stap).
+In DRUMS slaan de zwarte toetsen dan aan en nemen op. Toetsen die de sequencer niet gebruikt, spelen de live patch.
+
+Goed om te weten:
+
+- Sporen en live toetsenbord delen **8 stemmen als delay en reverb helemaal uit staan, en 6 stemmen zodra er een in
+  gebruik is** (een spoor-send boven 0 of live DELAY/REVERB MIX). Een preset met twee lines (1+1', 1+2') kost er 2.
+  Live noten gaan voor op de sporen. Met een effect aan vervalt bij een 7e live stem de oudste, ook als je de toets
+  nog indrukt.
+- SAVE schrijft naar flash en onderbreekt het geluid heel even.
+- Op TRACKS staan CPU-belasting en gemiste blokken (X). Komt een blok boven 90 %, dan geven de sporen tijdelijk
+  stemmen op (minimaal 4); dat vangnet beperkt het live spelen niet.
+- v1.1.0-userpresets en instellingen blijven; de patterns hebben een eigen opslagplek (OBJ_SEQ, 0xDA000).
+
+## v2.2.0: stereo chorus
+
+- FX bladert nu DELAY > REVERB > CHORUS. PLAY op de chorus-pagina zet hem aan of uit (eerste keer met MIX 50).
+- K1 RATE (ongeveer 0,1-6 Hz), K2 DEPTH (tot +-4 ms rond 8 ms), K3 TONE (laag = warm en donker), K4 MIX
+  (0 = droog, 50 = klassieke chorus, 100 = alleen het bewerkte signaal, een vibrato).
+- De chorus ligt over de hele mix: live spel, synthsporen, drums, delay en reverb. De metronoom blijft erbuiten.
+- Hij is globaal: een presetwissel laat hem staan en zijn stand (ook aan/uit) blijft bewaard. Bewaren gebeurt met
+  SAVE in een sequencerscherm, of samen met een patch (SAVE, SAVE op een synthpagina).
+- De chorus telt niet mee voor de stemmengrens: die hangt alleen af van delay en reverb.
+- Uit = de chorus raakt het geluid niet aan.
+- Instellingen van v2.1.2 en ouder worden gewoon ingeladen, met de chorus uit.
+- Buffer: 2 x 1024 samples (4 KB) in PLAT_POOL. Geen float of malloc.
+- Getest in de simulator, niet op een FM-1. Extra CPU, geteld op x86: ongeveer 3 % van het totaal
+  (bij 49 % dus ongeveer 50-51 %).
+
+## v2.1.2
+
+### Sends per spoor
+- Op TRACKS: K3 = DLY SEND, K4 = REV SEND van het gekozen spoor (OFF, 1-100 %). D en R in de lijst tonen wat aanstaat.
+- Eén delay en één reverb voor alles. Een send boven 0 zet het effect vanzelf aan; tijd, feedback, size en damping
+  stel je in op de FX-pagina's.
+- HOME K3/K4 (DELAY/REVERB MIX) en PLAY op de FX-pagina's gelden voor het live toetsenbord. "FX: TRACKS" betekent:
+  live uit, maar sporen gebruiken het effect.
+- Verschil met v2.0.0: de synthsporen volgen HOME K3/K4 niet meer; ze zijn droog tot je hun send opendraait.
+- Staat REVERB MIX (live) aan, dan gaan de echo's van de delay ook in de reverb, net als in v2.0.0.
+- Zolang geen spoor naar een effect stuurt, klinkt het live geluid (tot 6 stemmen) sample voor sample als v2.0.0.
+
+### Patterns en chain
+- 8 patterns (P1-P8) met drumstappen en noten. Mute, level, sends en presets gelden voor alle patterns.
+- SELECT op TRACKS kiest. Tijdens het spelen gaat het nieuwe pattern in na stap 16 (P1->P2).
+- REC op TRACKS kopieert naar het volgende pattern en gaat ernaartoe (spelend: na stap 16; tot dan bewerk je
+  nog het oude). Staat daar al iets anders, druk dan binnen 2 seconden nog eens.
+- CHAIN N (OCT-/OCT+ op TRACKS): P1 t/m PN achter elkaar. Een eigen keuze met SELECT gaat voor.
+
+### Een lopend spoor tweaken
+- Speelt de sequencer, kies dan spoor 2-8 en druk op HOME, ENV, EDIT, SEL of LFO. Bovenin staat T2..T8: de knoppen
+  werken op dat spoor. HOME K3/K4 zijn daar de sends van het spoor.
+- De PRESET-knop wisselt dan de preset van het spoor (bewerkingen vervallen). SAVE, SAVE bewaart de klank in een
+  eigen slot voor dit spoor. Zonder slot: SAVE in de sequencer bewaart de klank bij het patroon.
+- De toetsen blijven de live patch spelen. Terug naar de live patch: SEQ, spoor 1 kiezen, HOME.
+
+### Metronoom
+Klinkt vanzelf als de sequencer speelt en REC aanstaat in DRUMS of SYNTH: 1200 Hz op stap 1, 800 Hz op 5, 9 en 13,
+buiten delay en reverb.
+
+### MIDI-sync
+- Start, Stop, Continue en Clock (USB, TRS, Bluetooth) sturen de sequencer; 6 clocks per stap. Bovenin staat EXT.
+  In Ableton: Sync aanzetten op de uitgang naar de FM-1. Start begint vooraan (bij CHAIN op P1).
+- Valt de clock een halve seconde weg, dan stopt de sequencer.
+- Start je zelf met PLAY zonder binnenkomende clock, dan stuurt de FM-1 Start, Clock en Stop over USB en Bluetooth.
+  Gebruik in de DAW één richting tegelijk (FM-1 als master of als volger).
+- Een clock wordt per audioblok verwerkt: tot ongeveer 6 ms speling. Uitgaande clock idem.
+
+### CPU
+v2.1.2 op een FM-1: ongeveer 49 % met X = 0 (gemeten door de gebruiker). Het vangnet (sporen geven stemmen op
+boven 90 %) werkt zoals voorheen.
+
+### Opslag
+Een patroon van v2.0.0 wordt P1. Een zelf ingestelde DRUM REV SEND wordt de REV SEND van spoor 1 (de oude
+standaard 15 niet). Na SAVE in v2.1.2 kan v2.0.0 het patroon niet meer lezen.
 
 ## MIDI
 
@@ -75,6 +177,12 @@ die sommige librarians verwachten is er niet.
     python3 test/make_ref.py upd933.cpp test/ref.h
     gcc -std=c99 -O2 -c app/dsp/upd933.c -o upd933.o
     g++ -std=c++20 -O2 test/compare.cpp upd933.o -o compare && ./compare
+
+    gcc -std=c11 -O2 -D_DEFAULT_SOURCE -Iapp test/seq_test.c app/seq_engine.c app/dsp/{upd933,cz_synth,cz_params,cz_multi,drum_synth}.c -o seq && ./seq
+    czfm1/build/host/czfm1_host test/seq_ui_test.txt uitvoermap   # sequencerschermen en bediening
+    czfm1/build/host/czfm1_host test/v21_ui_test.txt uitvoermap   # sends, patterns, spoor tweaken, metronoom, sync
+    gcc -std=c11 -O2 -Iapp test/chorus_test.c app/dsp/fx_engine.c -lm -o chorus && ./chorus
+    czfm1/build/host/czfm1_host test/chorus_ui_test.txt uitvoermap   # chorus-pagina
 
 ## Licenties
 

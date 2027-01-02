@@ -1,0 +1,194 @@
+# v2.1: sends, patterns, copy/chain, spoor live tweaken, metronoom, MIDI sync
+wait 2600
+tap SEQ
+wait 200
+expect seq 1
+expect pat 1
+turn K3 30
+wait 100
+expect dsend 30
+turn ALGO 2
+wait 100
+expect track 3
+turn K4 40
+wait 100
+expect rsend 40
+turn K3 120
+wait 100
+expect dsend 100
+turn K3 -50
+wait 100
+expect dsend 50
+shot tracks_sends.png
+tap REC
+wait 300
+expect pat 2
+shot copy.png
+tap OCT+
+tap OCT+
+wait 100
+expect chain 2
+tap OCT-
+wait 100
+expect chain 1
+tap OCT-
+wait 100
+expect chain 0
+turn SELECT -1
+wait 200
+expect pat 1
+turn SELECT 1
+wait 200
+tap SEQ
+wait 100
+tapkey 2
+wait 100
+expect bd 4371
+tap SEQ
+tap SEQ
+wait 100
+expect seq 1
+turn SELECT -1
+wait 200
+tap REC
+wait 200
+expect pat 1
+shot copy_confirm.png
+tap REC
+wait 300
+expect pat 2
+expect bd 4369
+turn SELECT -1
+wait 200
+tap PLAY
+wait 300
+turn SELECT 1
+wait 100
+expect pat 1
+expect queued 2
+shot queued.png
+wait 2100
+expect pat 2
+expect queued 0
+turn SELECT -1
+wait 2100
+expect pat 1
+turn ALGO 1
+wait 100
+expect track 3
+tap HOME
+wait 200
+expect focus 3
+expect own 0
+turn K1 12
+wait 100
+expect edited 0
+shot focus_home.png
+turn K2 20
+wait 100
+expect own 2
+expect edited 0
+turn K3 -10
+wait 100
+expect dlymix 0
+tap ENV
+turn K1 -8
+wait 200
+shot focus_env.png
+tap EDIT
+turn K2 2
+wait 200
+tap SEL
+turn K3 9
+wait 200
+expect edited 0
+shot focus_detune.png
+tap LFO
+turn K4 5
+tap ARP
+turn K1 1
+wait 200
+turn K4 1
+wait 200
+expect edited 0
+expect voices 0
+expect playing 1
+tap SEQ
+wait 200
+turn ALGO -2
+wait 100
+expect track 1
+tap HOME
+wait 100
+expect focus 0
+turn K1 3
+wait 100
+tap SEQ
+wait 100
+expect metro 0
+tap SEQ
+wait 100
+expect seq 2
+tap REC
+wait 100
+expect metro 1
+shot metro_drums.png
+tap SEQ
+wait 100
+expect metro 1
+tap SEQ
+wait 100
+expect seq 1
+expect metro 0
+tap SAVE
+wait 1500
+tap PLAY
+wait 200
+expect playing 0
+out
+midi FA
+wait 100
+expect playing 1
+expect ext 1
+midi F8
+wait 20
+midi F8
+wait 20
+midi F8
+wait 20
+midi F8
+wait 20
+midi F8
+wait 20
+midi F8
+wait 20
+midi F8
+wait 20
+midi F8
+wait 20
+midi F8
+wait 20
+midi F8
+wait 20
+midi F8
+wait 20
+midi F8
+wait 20
+midi F8
+wait 20
+midi F8
+wait 20
+expect step 3
+shot ext.png
+midi FC
+wait 100
+expect playing 0
+midi FB
+wait 30
+expect playing 1
+midi F8
+wait 100
+midi FC
+wait 100
+expect playing 0
+out

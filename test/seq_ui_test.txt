@@ -1,0 +1,99 @@
+wait 2600
+expect seq 0
+# PLAY start de sequencer vanaf PERFORM, het scherm blijft zoals in v1.1.0
+tap PLAY
+wait 700
+expect playing 1
+expect seq 0
+shot home_playing.png
+tap SEQ
+wait 200
+expect seq 1
+shot tracks.png
+# witte toetsen 1, 3 en 8 muten sporen (toetsindex 0, 4, 12)
+tapkey 0
+wait 100
+expect mute 1
+tapkey 4
+wait 100
+expect mute 5
+tapkey 12
+wait 100
+expect mute 133
+shot tracks_muted.png
+tapkey 0
+tapkey 4
+tapkey 12
+wait 100
+expect mute 0
+turn K1 8
+wait 100
+expect bpm 128
+# drums
+tap SEQ
+wait 200
+expect seq 2
+shot drums.png
+tapkey 1
+wait 100
+expect dmute 1
+tapkey 1
+wait 100
+expect dmute 0
+expect bd 4369
+tapkey 2
+wait 100
+expect bd 4371
+tapkey 2
+turn ALGO 1
+wait 100
+turn K3 10
+wait 200
+shot drums_sd.png
+# synthsporen
+tap SEQ
+wait 200
+expect seq 3
+tap REC
+tapkey 7
+tapkey 0
+wait 100
+tap REC
+turn SELECT 4
+turn K2 5
+turn K1 3
+wait 300
+shot synth.png
+# SAVE bewaart het patroon; PLAY stopt
+tap SAVE
+wait 1500
+tap PLAY
+wait 6000
+expect playing 0
+expect seqvoices 0
+expect busy 0
+# vanaf een synthpagina doet SEQ wat hij deed: HOME gaat terug
+tap HOME
+wait 100
+expect seq 0
+expect page 0
+tap ENV
+wait 100
+tap SEQ
+wait 200
+expect seq 0
+expect edited 1
+tap FX
+wait 100
+tap PLAY
+wait 100
+expect playing 0
+tap SEQ
+expect seq 0
+tap GLO
+tap SEQ
+wait 100
+expect seq 3
+tap LFO
+wait 100
+expect seq 0
