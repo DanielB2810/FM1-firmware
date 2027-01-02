@@ -1,7 +1,7 @@
 {
-  "what": "CZFM-101: Casio CZ-101 style phase distortion synthesizer firmware for the M-VAVE FM-1.",
+  "what": "CZFM-101 v2.2.0: Phase distortion synthesizer + 8-track groovebox, synthetic drums & stereo chorus for the M-VAVE FM-1.",
   "author": "DanielB2810",
-  "kinds": ["synth"],
+  "kinds": ["synth", "groovebox", "drums"],
   "image": "card.jpg.jpg",
   "color": "#FF7A00",
   "sounds": "none",
